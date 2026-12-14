@@ -121,6 +121,10 @@
               <span class="label mono">在排行榜中隐藏我</span>
               <span class="toggle"><input id="sch-board-hidden" type="checkbox"><span class="track"></span></span>
             </label>
+            <label class="field">
+              <span class="label mono">30 分钟无操作自动暂停</span>
+              <span class="toggle"><input id="sch-autopause" type="checkbox" checked><span class="track"></span></span>
+            </label>
           </div>
 
           <p id="setup-error" class="error" hidden></p>
@@ -233,6 +237,8 @@
         <button id="open-history" class="link mono" type="button">历史记录</button>
         <button id="edit-schedule" class="link mono" type="button">修改作息</button>
         <button id="menu-feedback" class="link mono" type="button">意见与反馈</button>
+        <button id="open-privacy" class="link mono" type="button">隐私说明</button>
+        <button id="delete-data" class="link mono" type="button">删除我的数据</button>
         <button id="logout-btn" class="link mono" type="button">退出登录</button>
         <button id="menu-close" class="link mono" type="button">关闭</button>
       </div>
@@ -261,6 +267,28 @@
       <div class="sheet-actions">
         <button id="history-export" class="btn" type="button">导出 CSV</button>
         <button id="history-close" class="link mono" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 隐私说明 -->
+  <div id="privacy" class="overlay" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="隐私说明">
+      <p class="sheet-kicker mono">隐私说明</p>
+      <div class="privacy-body">
+        <p>我们只保存这些信息：</p>
+        <ul>
+          <li><strong>邮箱</strong>：仅用于登录验证和找回你的记录，不会公开展示。</li>
+          <li><strong>用户名、工作地点</strong>：可留空或随便填；会显示在排行榜上，可在「修改作息」里勾选「在排行榜中隐藏我」。</li>
+          <li><strong>作息与工时记录</strong>：上下班时间、午休、每日工时，用于计时、提醒和最近 30 天记录。</li>
+          <li><strong>留言与糖</strong>：只有收件人和你自己能看到。</li>
+          <li><strong>意见与反馈</strong>：用于改进产品。</li>
+        </ul>
+        <p>数据存放在 Supabase（云端模式）或只存在你这台设备的浏览器里（本地模式）。排行榜只展示时长和公开昵称，不会展示邮箱。</p>
+        <p>想清空数据：菜单 →「删除我的数据」。会删除你的工时、留言、糖果、反馈等全部数据；邮箱账号本身仍保留，下次登录会重新开始。</p>
+      </div>
+      <div class="sheet-actions">
+        <button id="privacy-close" class="link mono" type="button">关闭</button>
       </div>
     </div>
   </div>

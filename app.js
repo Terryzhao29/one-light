@@ -186,7 +186,8 @@
     historyRows: [],
     lateRetryTimer: 0,
     lateRetryCount: 0,
-    inboxInitialized: false
+    inboxInitialized: false,
+    lastActiveAt: Date.now()
   };
   stateRef = state;
 
@@ -247,6 +248,47 @@
     const [h, m] = (hhmm || "00:00").split(":").map(Number);
     const d = new Date(now);
     d.setHours(h || 0, m || 0, 0, 0);
+    return d.getTime();
+  }
+
+  // ---------- 跨夜班（如 22:00–次日 06:00）支持 ----------
+
+  function isOvernight(schedule) {
+    return !!(schedule && schedule.start && schedule.end && schedule.end < schedule.start);
+  }
+
+  function dateFromKey(key) {
+    const [y, m, d] = String(key).split("-").map(Number);
+    return new Date(y, m - 1, d);
+  }
+
+  // 当前属于哪一天的「工作日」：夜班在次日下班时间之前，仍算前一天
+  function workDateKey(now, schedule) {
+    if (isOvernight(schedule)) {
+      const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      if (hm < schedule.end) {
+        const y = new Date(now);
+        y.setDate(y.getDate() - 1);
+        return dayKey(y);
+      }
+    }
+    return dayKey(now);
+  }
+
+  // 某个工作日里的时间点对应的真实时间戳
+  function shiftTime(hhmm, workDateStr, schedule) {
+    const [h, m] = (hhmm || "00:00").split(":").map(Number);
+    const d = dateFromKey(workDateStr);
+    d.setHours(h || 0, m || 0, 0, 0);
+    if (isOvernight(schedule) && hhmm < schedule.start) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+
+  // 某个工作日结束的边界：夜班是次日下班时间，普通班是次日零点
+  function workdayBoundary(workDateStr, schedule) {
+    if (isOvernight(schedule)) return shiftTime(schedule.end, workDateStr, schedule);
+    const d = dateFromKey(workDateStr);
+    d.setDate(d.getDate() + 1);
     return d.getTime();
   }
 
@@ -447,25 +489,24 @@
 
   // 修复历史遗留的「working / lunch 未结束」记录：
   // 把这些记录在当天 24:00 收尾，避免排行榜每天凭空多算 16 小时。
-  function finalizeStaleDay(r) {
+  function finalizeStaleDay(r, schedule) {
     const t = rowToDay(r);
-    const dayStart = new Date(`${r.date}T00:00:00`).getTime();
-    const nextMidnight = dayStart + 24 * 3600 * 1000;
+    const boundary = workdayBoundary(r.date, schedule);
     let changed = false;
     if (t.status === "working" && t.startedAt) {
-      const end = Math.min(nextMidnight, t.startedAt + 16 * 3600 * 1000);
+      const end = Math.min(boundary, t.startedAt + 16 * 3600 * 1000);
       t.workedMs = Math.min(16 * 3600 * 1000, (t.workedMs || 0) + Math.max(0, end - t.startedAt));
       t.startedAt = null;
       changed = true;
     }
     if (t.status === "lunch" && t.lunchStartedAt) {
-      t.lunchMs = (t.lunchMs || 0) + Math.max(0, nextMidnight - t.lunchStartedAt);
+      t.lunchMs = (t.lunchMs || 0) + Math.max(0, boundary - t.lunchStartedAt);
       t.lunchStartedAt = null;
       changed = true;
     }
-    if (t.status === "working" || t.status === "lunch") {
+    if (t.status === "working" || t.status === "lunch" || t.status === "paused") {
       t.status = "done";
-      t.endedAt = nextMidnight;
+      t.endedAt = boundary;
       changed = true;
     }
     return { day: t, changed };
@@ -508,13 +549,13 @@
       throw daysError;
     }
 
-    const today = dayKey(nowDate());
+    const today = workDateKey(nowDate(), profile.schedule);
     profile.history = {};
     state.historyRows = [];
     for (const r of rows || []) {
       let day;
-      if (r.date < today && (r.status === "working" || r.status === "lunch")) {
-        const fixed = finalizeStaleDay(r);
+      if (r.date < today && (r.status === "working" || r.status === "lunch" || r.status === "paused")) {
+        const fixed = finalizeStaleDay(r, profile.schedule);
         day = fixed.day;
         if (fixed.changed) {
           // 回写修复后的数据；失败也不阻塞登录
@@ -561,7 +602,14 @@
     await loadInbox();
     const fresh = state.inbox.filter((m) => !prevIds.has(m.id));
     if (fresh.length && state.inboxInitialized && state.screen === "main") {
-      toast("有人给你留了新的留言，在右上角菜单里看。", { duration: 6000 });
+      const gotCandy = fresh.some((m) => m.candy);
+      if (gotCandy) {
+        await loadCandyTotal();
+        renderCandyTotal();
+        toast("有人送了你一颗糖，还留了话给你。在右上角菜单里看。", { duration: 6000 });
+      } else {
+        toast("有人给你留了新的留言，在右上角菜单里看。", { duration: 6000 });
+      }
     }
     state.inboxInitialized = true;
   }
@@ -573,11 +621,19 @@
       return;
     }
     try {
-      const { count, error } = await sb.from("days")
+      // 累计得到 = 自己领过的糖 + 别人送来的糖（不含自己发给自己的旧数据）
+      const { count: claimed, error: e1 } = await sb.from("days")
         .select("*", { count: "exact", head: true })
         .eq("user_id", state.userId)
         .eq("candy_claimed", true);
-      if (!error) state.candyTotal = count || 0;
+      if (e1) throw e1;
+      const { count: received, error: e2 } = await sb.from("messages")
+        .select("*", { count: "exact", head: true })
+        .eq("to_user", state.userId)
+        .eq("candy", true)
+        .not("from_user", "eq", state.userId);
+      if (e2) throw e2;
+      state.candyTotal = (claimed || 0) + (received || 0);
     } catch (e) { /* 离线时保持旧值 */ }
   }
 
@@ -754,40 +810,40 @@
     let p = users[email];
     if (!p) p = createProfile(email);
     p.history = p.history || {};
-    if (!p.today || !p.today.date) p.today = freshDay(dayKey(nowDate()));
+    if (!p.today || !p.today.date) p.today = freshDay(workDateKey(nowDate(), p.schedule));
     return p;
   }
 
   function ensureToday(p, now) {
-    const key = dayKey(now);
+    const key = workDateKey(now, p.schedule);
     if (p.today && p.today.date === key) return false;
 
     if (p.today) {
       const t = p.today;
-      const newDayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-      const wasActive = t.status === "working" || t.status === "lunch";
+      const boundary = Math.min(workdayBoundary(t.date, p.schedule), now.getTime());
+      const wasActive = t.status === "working" || t.status === "lunch" || t.status === "paused";
       if (wasActive) {
-        // 跨过零点还没点下班：把前一天在零点自动收尾，并写回云端
+        // 工作时段结束还没点下班：在边界时间自动收尾，并写回云端
         let ms = t.workedMs || 0;
         if (t.status === "working" && t.startedAt) {
-          ms = Math.min(16 * 3600 * 1000, ms + Math.max(0, Math.min(newDayStart - t.startedAt, 16 * 3600 * 1000)));
+          ms = Math.min(16 * 3600 * 1000, ms + Math.max(0, Math.min(boundary - t.startedAt, 16 * 3600 * 1000)));
           t.startedAt = null;
         }
         if (t.status === "lunch" && t.lunchStartedAt) {
-          t.lunchMs = (t.lunchMs || 0) + Math.max(0, newDayStart - t.lunchStartedAt);
+          t.lunchMs = (t.lunchMs || 0) + Math.max(0, boundary - t.lunchStartedAt);
           t.lunchStartedAt = null;
         }
         t.workedMs = ms;
         t.status = "done";
-        t.endedAt = newDayStart;
-        t.latePerson = state.cloud ? null : lateInfo(t.date, newDayStart);
+        t.endedAt = boundary;
+        t.latePerson = state.cloud ? null : lateInfo(t.date, boundary);
         const idx = state.historyRows.findIndex((r) => r.date === t.date);
         if (idx >= 0) {
           state.historyRows[idx].workedMs = ms;
           state.historyRows[idx].status = "done";
-          state.historyRows[idx].endedAt = newDayStart;
+          state.historyRows[idx].endedAt = boundary;
         } else {
-          state.historyRows.push({ date: t.date, status: "done", workedMs: ms, startedAt: null, endedAt: newDayStart, lunchMs: t.lunchMs || 0, candyClaimed: !!t.candyClaimed });
+          state.historyRows.push({ date: t.date, status: "done", workedMs: ms, startedAt: null, endedAt: boundary, lunchMs: t.lunchMs || 0, candyClaimed: !!t.candyClaimed });
         }
         if (state.cloud && state.userId) upsertCloudDay(dayToRow(t)).catch(() => {});
       }
@@ -993,6 +1049,7 @@
     state.profile = profile;
     state.lastGreeting = "";
     state.candyKey = null;
+    state.lastActiveAt = Date.now();
     state.pendingAuth = null;
     stopResendCooldown();
     setSyncState(false);
@@ -1088,6 +1145,7 @@
     closeMenu();
     closeFeedback();
     closeHistory();
+    closePrivacy();
     resetLogin();
     showScreen("login");
     if (state.cloud) fetchOnlineCloud();
@@ -1110,6 +1168,7 @@
     $("#sch-sound").checked = !!p.sound;
     $("#sch-notify").checked = !!s.notify;
     $("#sch-board-hidden").checked = !!s.boardHidden;
+    $("#sch-autopause").checked = s.autoPause !== false;
 
     $("#setup-error").hidden = true;
     $("#setup-cancel").hidden = !fromMenu;
@@ -1127,8 +1186,14 @@
     const le = $("#sch-lunch-end").value;
 
     if (!start || !end) { showSetupError("上下班时间都要填。"); return; }
-    if (start >= end) { showSetupError("下班时间要晚于上班时间（暂不支持跨夜班）。"); return; }
-    if (ls && le && ls >= le) { showSetupError("午休结束要晚于午休开始。"); return; }
+    if (start === end) { showSetupError("上班和下班时间不能相同。"); return; }
+    const overnight = end < start;
+    if (ls && le) {
+      if (overnight ? ls === le : ls >= le) {
+        showSetupError(overnight ? "午休开始和结束不能相同。" : "午休结束要晚于午休开始。");
+        return;
+      }
+    }
 
     p.username = $("#sch-username").value.trim() || (p.email || "").split("@")[0] || "匿名";
     p.location = $("#sch-location").value.trim();
@@ -1146,8 +1211,10 @@
       lunchEnd: le || "13:00",
       breakEvery: Number($("#sch-break").value) || 120,
       notify: wantNotify,
-      boardHidden: $("#sch-board-hidden").checked
+      boardHidden: $("#sch-board-hidden").checked,
+      autoPause: $("#sch-autopause").checked
     };
+    ensureToday(p, nowDate());
     p.sound = $("#sch-sound").checked;
     persist();
 
@@ -1291,7 +1358,8 @@
     ensureToday(p, nowDate());
 
     const now = nowDate();
-    $("#today-label").textContent = `${now.getMonth() + 1}月${now.getDate()}日 · ${WEEKDAYS[now.getDay()]}`;
+    const todayDate = dateFromKey(p.today.date);
+    $("#today-label").textContent = `${todayDate.getMonth() + 1}月${todayDate.getDate()}日 · ${WEEKDAYS[todayDate.getDay()]}`;
 
     renderGreeting();
     renderScheduleLine();
@@ -1313,7 +1381,7 @@
     if (!p) return;
     const t = p.today;
     $("#timer").textContent = fmtDuration(elapsedMs(p, nowDate()));
-    const labels = { idle: "尚未开始", working: "工作中", lunch: "午休中", done: "已下班" };
+    const labels = { idle: "尚未开始", working: "工作中", lunch: "午休中", paused: "已自动暂停", done: "已下班" };
     $("#status-text").textContent = labels[t.status] || "";
     $("#status-dot").dataset.state = t.status;
   }
@@ -1325,8 +1393,9 @@
     const every = s.breakEvery >= 60
       ? `${(s.breakEvery / 60).toFixed(s.breakEvery % 60 ? 1 : 0)} 小时`
       : `${s.breakEvery} 分钟`;
+    const endLabel = isOvernight(s) ? `次日 ${s.end}` : s.end;
     $("#schedule-line").textContent =
-      `${s.start} 上班 · ${s.end} 下班 · 午休 ${s.lunchStart}–${s.lunchEnd} · 每 ${every}提醒`;
+      `${s.start} 上班 · ${endLabel} 下班 · 午休 ${s.lunchStart}–${s.lunchEnd} · 每 ${every}提醒`;
   }
 
   function addAction(label, fn, cls) {
@@ -1353,6 +1422,9 @@
     } else if (t.status === "lunch") {
       addAction("结束午休", endLunch, "ghost");
       addAction("下班", endWork);
+    } else if (t.status === "paused") {
+      addAction("继续工作", startWork);
+      addAction("下班", endWork, "ghost");
     }
   }
 
@@ -1360,13 +1432,15 @@
 
   function startWork() {
     const t = state.profile.today;
+    const resumed = t.status === "paused" || (t.workedMs || 0) > 0;
     t.status = "working";
     t.startedAt = Date.now();
     t.lastBreakAt = Date.now();
+    state.lastActiveAt = Date.now();
     persist();
     cloudStatusChanged();
     renderMain();
-    toast("开始计时。到点我会轻轻提醒你。", { duration: 4000 });
+    toast(resumed ? "继续计时。" : "开始计时。到点我会轻轻提醒你。", { duration: 4000 });
   }
 
   function goLunch() {
@@ -1395,6 +1469,7 @@
     t.status = "working";
     t.startedAt = now;
     t.lastBreakAt = now;
+    state.lastActiveAt = Date.now();
     t.lunchReminded = true;
     persist();
     cloudStatusChanged();
@@ -1442,10 +1517,40 @@
     t.startedAt = Date.now();
     t.endedAt = null;
     t.lastBreakAt = Date.now();
+    state.lastActiveAt = Date.now();
     t.lunchReminded = true;
     persist();
     cloudStatusChanged();
     renderMain();
+  }
+
+  // ---------- 防挂机：长时间无操作自动暂停 ----------
+
+  const AUTO_PAUSE_MS = 30 * 60 * 1000;
+
+  function checkAutoPause() {
+    const p = state.profile;
+    if (!p || !p.schedule) return;
+    if (p.schedule.autoPause === false) return;
+    const t = p.today;
+    if (t.status !== "working") return;
+    if (Date.now() - state.lastActiveAt < AUTO_PAUSE_MS) return;
+    autoPauseWork();
+  }
+
+  function autoPauseWork() {
+    const p = state.profile;
+    const t = p.today;
+    const now = Date.now();
+    if (t.status === "working" && t.startedAt) {
+      t.workedMs = Math.min(16 * 3600 * 1000, t.workedMs + Math.max(0, Math.min(now - t.startedAt, 16 * 3600 * 1000)));
+      t.startedAt = null;
+    }
+    t.status = "paused";
+    persist();
+    cloudStatusChanged();
+    renderMain();
+    notify("半小时没有看到你的操作，计时自动暂停了。回来点「继续工作」接着计。", { duration: 9000 });
   }
 
   /* ---------- 下班总结 / 糖 / 留言 ---------- */
@@ -1672,8 +1777,8 @@
     if (t.status !== "working") return;
     const nowMs = now.getTime();
 
-    const lunchStart = timeToday(p.schedule.lunchStart, now);
-    const lunchEnd = timeToday(p.schedule.lunchEnd, now);
+    const lunchStart = shiftTime(p.schedule.lunchStart, t.date, p.schedule);
+    const lunchEnd = shiftTime(p.schedule.lunchEnd, t.date, p.schedule);
     if (!t.lunchReminded && nowMs >= lunchStart && nowMs < lunchEnd) {
       t.lunchReminded = true;
       persist();
@@ -1689,7 +1794,7 @@
     }
 
     // 到了设定的下班时间提醒一次（只针对在下班时间之前就已经开始工作的情况）
-    const endMs = timeToday(p.schedule.end, now);
+    const endMs = shiftTime(p.schedule.end, t.date, p.schedule);
     if (nowMs >= endMs) {
       let fired = false;
       const key = endRemindedKey();
@@ -1712,7 +1817,7 @@
     let d;
     if (period === "month") d = new Date(now.getFullYear(), now.getMonth(), 1);
     else if (period === "year") d = new Date(now.getFullYear(), 0, 1);
-    else d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    else return workDateKey(now, state.profile && state.profile.schedule);
     return dayKey(d);
   }
 
@@ -1956,6 +2061,56 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  /* ================= 隐私 / 删除数据 ================= */
+
+  function openPrivacy() {
+    closeMenu();
+    $("#privacy").hidden = false;
+  }
+  function closePrivacy() { $("#privacy").hidden = true; }
+
+  async function deleteMyData() {
+    const p = state.profile;
+    if (!p) return;
+    const ok = window.confirm(
+      "确定要删除你的全部数据吗？（工时记录、留言、糖果、反馈）\n" +
+      "邮箱账号会保留，下次登录会重新开始。此操作不可恢复。"
+    );
+    if (!ok) return;
+
+    if (state.cloud) {
+      const uid = state.userId;
+      try {
+        const msgRes = await sb.from("messages").delete().or(`to_user.eq.${uid},from_user.eq.${uid}`);
+        if (msgRes.error) throw msgRes.error;
+        const results = await Promise.all([
+          sb.from("feedback").delete().eq("user_id", uid),
+          sb.from("days").delete().eq("user_id", uid),
+          sb.from("presence").delete().eq("user_id", uid),
+          sb.from("profiles").delete().eq("user_id", uid)
+        ]);
+        const bad = results.find((r) => r.error);
+        if (bad) throw bad.error;
+      } catch (e) {
+        console.warn("删除数据失败", e);
+        window.alert(
+          "删除失败：" + ((e && e.message) || "请检查网络后再试一次。") +
+          "\n如果一直失败，请确认已在 Supabase 重新执行过最新版 schema.sql。"
+        );
+        return;
+      }
+    } else {
+      try {
+        localStorage.removeItem(LS_USERS);
+        localStorage.removeItem(LS_SESSION);
+        localStorage.removeItem(LS_FEEDBACK);
+      } catch {}
+    }
+
+    await logout();
+    toast(state.cloud ? "数据已删除。下次登录会重新开始。" : "本机数据已清空。", { duration: 5000 });
+  }
+
   /* ================= 反馈 ================= */
 
   function openFeedback() {
@@ -2191,6 +2346,7 @@
         $("#greeting").textContent = text;
       }
       checkReminders(now);
+      checkAutoPause();
     }
   }
 
@@ -2287,6 +2443,9 @@
     $("#open-history").addEventListener("click", openHistory);
     $("#history-close").addEventListener("click", closeHistory);
     $("#history-export").addEventListener("click", exportHistoryCsv);
+    $("#open-privacy").addEventListener("click", openPrivacy);
+    $("#privacy-close").addEventListener("click", closePrivacy);
+    $("#delete-data").addEventListener("click", deleteMyData);
     $("#chart").addEventListener("click", (e) => {
       const col = e.target.closest(".bar-col");
       if (!col) return;
@@ -2350,7 +2509,7 @@
       }
     });
 
-    ["menu", "feedback", "history"].forEach((id) => {
+    ["menu", "feedback", "history", "privacy"].forEach((id) => {
       const el = document.getElementById(id);
       el.addEventListener("click", (e) => { if (e.target === el) el.hidden = true; });
     });
@@ -2364,11 +2523,18 @@
         $("#menu").hidden = true;
         $("#feedback").hidden = true;
         $("#history").hidden = true;
+        $("#privacy").hidden = true;
         if (pickerTarget) closePicker();
       }
     });
 
     document.addEventListener("click", unlockAudio, { once: true });
+
+    // 记录用户最近一次操作时间，用于「长时间无操作自动暂停」
+    const markActive = () => { state.lastActiveAt = Date.now(); };
+    ["pointerdown", "pointermove", "keydown", "touchstart", "scroll", "wheel"].forEach((ev) => {
+      document.addEventListener(ev, markActive, { passive: true });
+    });
   }
 
   /* ================= 启动 ================= */

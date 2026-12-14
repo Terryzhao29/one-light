@@ -173,7 +173,8 @@ grant execute on function public.latest_worker(date) to authenticated;
 
 -- 工作时长排行榜（日 / 月 / 年，按开始日期筛选）
 -- 规则：
---   1. 只有「今天」正在进行中的记录才实时累加，历史遗留的未结束记录不再膨胀；
+--   1. 只有「正在进行中且开始时间在 16 小时内」的记录才实时累加，
+--      历史遗留的未结束记录不会再膨胀（也兼容跨夜班）；
 --   2. 只统计有时长的用户（过滤掉登录但没开始的人）；
 --   3. 在作息里勾选了「在排行榜中隐藏我」的人不出现。
 create or replace function public.leaderboard(p_start date)
@@ -195,7 +196,7 @@ as $$
              d.worked_ms +
              case
                when d.status = 'working' and d.started_at is not null
-                 and d.date = (now() at time zone 'Asia/Shanghai')::date
+                 and d.started_at > now() - interval '16 hours'
                  then greatest(0, least(16 * 3600 * 1000,
                    (extract(epoch from (now() - d.started_at)) * 1000)::bigint))
                else 0
@@ -228,3 +229,88 @@ as $$
 $$;
 revoke all on function public.leaderboard(date) from public, anon;
 grant execute on function public.leaderboard(date) to authenticated;
+
+-- =========================================================
+-- 防灌水限流（服务端）
+-- =========================================================
+
+-- 留言：10 分钟内最多 10 条，单条最多 500 字
+create or replace function public.enforce_message_rate()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  recent int;
+begin
+  if length(coalesce(new.body, '')) > 500 then
+    raise exception '留言太长了';
+  end if;
+  select count(*) into recent
+    from public.messages
+   where from_user = new.from_user
+     and created_at > now() - interval '10 minutes';
+  if recent >= 10 then
+    raise exception '留言太频繁，请过一会儿再试';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists messages_rate_limit on public.messages;
+create trigger messages_rate_limit
+  before insert on public.messages
+  for each row execute function public.enforce_message_rate();
+
+-- 意见反馈：1 小时内最多 5 条，单条最多 1000 字
+create or replace function public.enforce_feedback_rate()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  recent int;
+begin
+  if length(coalesce(new.body, '')) > 1000 then
+    raise exception '反馈太长了';
+  end if;
+  if new.user_id is not null then
+    select count(*) into recent
+      from public.feedback
+     where user_id = new.user_id
+       and created_at > now() - interval '1 hour';
+    if recent >= 5 then
+      raise exception '反馈太频繁，请过一会儿再试';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists feedback_rate_limit on public.feedback;
+create trigger feedback_rate_limit
+  before insert on public.feedback
+  for each row execute function public.enforce_feedback_rate();
+
+-- =========================================================
+-- 删除自己的数据（菜单 →「删除我的数据」）
+-- =========================================================
+
+grant delete on public.profiles, public.days, public.presence, public.messages, public.feedback to authenticated;
+
+drop policy if exists "profiles_delete_own" on public.profiles;
+create policy "profiles_delete_own" on public.profiles for delete using (auth.uid() = user_id);
+
+drop policy if exists "days_delete_own" on public.days;
+create policy "days_delete_own" on public.days for delete using (auth.uid() = user_id);
+
+drop policy if exists "presence_delete_own" on public.presence;
+create policy "presence_delete_own" on public.presence for delete using (auth.uid() = user_id);
+
+drop policy if exists "feedback_delete_own" on public.feedback;
+create policy "feedback_delete_own" on public.feedback for delete using (auth.uid() = user_id);
+
+drop policy if exists "messages_delete_related" on public.messages;
+create policy "messages_delete_related" on public.messages for delete using (auth.uid() = to_user or auth.uid() = from_user);
