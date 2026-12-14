@@ -13,5 +13,7 @@
 
 window.ONE_LIGHT_CONFIG = {
   supabaseUrl: "https://przwafgipwbwhwnydjol.supabase.co",
-  supabaseAnonKey: "sb_publishable_MQzDKr96bpzGYCCPqRPVAw_VPoMvGAd"
+  supabaseAnonKey: "sb_publishable_MQzDKr96bpzGYCCPqRPVAw_VPoMvGAd",
+  // Web Push 公钥（离线推送用；私钥只存在 Supabase Edge Function 的密钥里）
+  vapidPublicKey: "BO19oLJv4TjCpS3-EzHZm9H5zunp4hfy2T9mXUO-uXWuXoFOhudu1b31uLe2gpE7y8z8HSzh-Iu0sHO9GX_yy7Q"
 };

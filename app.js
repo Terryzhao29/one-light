@@ -685,6 +685,117 @@
     loadBoard();
   }
 
+  /* ================= 离线推送（Web Push） ================= */
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const raw = atob(base64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+
+  async function ensurePushSubscription() {
+    if (!state.cloud || !state.userId) return false;
+    const vapid = (CONFIG.vapidPublicKey || "").trim();
+    if (!vapid || !("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return false;
+    try {
+      if (Notification.permission === "denied") return false;
+      if (Notification.permission !== "granted") {
+        const perm = await Notification.requestPermission();
+        if (perm !== "granted") return false;
+      }
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapid)
+        });
+      }
+      const json = sub.toJSON();
+      if (!json.keys || !json.keys.p256dh || !json.keys.auth) return false;
+      const { error } = await sb.from("push_subscriptions").upsert({
+        user_id: state.userId,
+        endpoint: json.endpoint,
+        p256dh: json.keys.p256dh,
+        auth: json.keys.auth,
+        updated_at: new Date().toISOString()
+      }, { onConflict: "endpoint" });
+      if (error) { console.warn("保存推送订阅失败", error); return false; }
+      return true;
+    } catch (e) {
+      console.warn("开启离线推送失败", e);
+      return false;
+    }
+  }
+
+  async function unsubscribePush() {
+    if (!state.cloud || !state.userId) return;
+    const uid = state.userId;
+    try { await sb.from("push_reminders").delete().eq("user_id", uid).eq("sent", false); } catch {}
+    try { await sb.from("push_subscriptions").delete().eq("user_id", uid); } catch {}
+    try {
+      if ("serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        const sub = reg && reg.pushManager ? await reg.pushManager.getSubscription() : null;
+        if (sub) await sub.unsubscribe();
+      }
+    } catch {}
+  }
+
+  function buildPushReminders(p, now) {
+    const t = p.today;
+    const s = p.schedule;
+    if (!s || !s.notify) return [];
+    const nowMs = now.getTime();
+    const endMs = shiftTime(s.end, t.date, s);
+    const out = [];
+    const add = (kind, at, body) => {
+      if (at > nowMs + 5000 && at <= endMs + 60000 && out.length < 40) {
+        out.push({
+          user_id: state.userId,
+          kind,
+          remind_at: new Date(at).toISOString(),
+          title: "一盏灯",
+          body
+        });
+      }
+    };
+    if (t.status === "working") {
+      if (!t.lunchReminded) add("lunch", shiftTime(s.lunchStart, t.date, s), "午休时间到了。去吃饭吧，工作先放一边。");
+      const every = Math.max(15, Number(s.breakEvery) || 120) * 60000;
+      let at = (t.lastBreakAt || t.startedAt || nowMs) + every;
+      for (let i = 0; i < 40 && at < endMs; i++) {
+        add("break", at, `坐了 ${Math.round(every / 60000)} 分钟了。起来走两步，喝口水。`);
+        at += every;
+      }
+      add("end", endMs, "下班时间到了。今天可以先到这里。");
+    } else if (t.status === "lunch") {
+      add("lunch-end", shiftTime(s.lunchEnd, t.date, s), "午休快结束了，准备回来吧。");
+      add("end", endMs, "下班时间到了。今天可以先到这里。");
+    }
+    return out;
+  }
+
+  async function syncPushReminders() {
+    if (!state.cloud || !state.userId || !state.profile) return;
+    const s = state.profile.schedule;
+    if (!s || !s.notify || !(CONFIG.vapidPublicKey || "").trim()) return;
+    try {
+      const { error: delErr } = await sb.from("push_reminders").delete().eq("user_id", state.userId).eq("sent", false);
+      if (delErr) throw delErr;
+      const rows = buildPushReminders(state.profile, nowDate());
+      if (rows.length) {
+        const { error } = await sb.from("push_reminders").insert(rows);
+        if (error) throw error;
+      }
+    } catch (e) {
+      console.warn("同步离线提醒失败", e);
+    }
+  }
+
   function clearLateRetry() {
     clearTimeout(state.lateRetryTimer);
     state.lateRetryTimer = 0;
@@ -1079,6 +1190,13 @@
           toast(`有人给你留了 ${state.unread} 条话，在右上角菜单里看。`, { duration: 7000 });
         }, 900);
       }
+      if (profile.schedule && profile.schedule.notify) {
+        if ("Notification" in window && Notification.permission === "granted") {
+          ensurePushSubscription().then(() => syncPushReminders());
+        } else {
+          syncPushReminders();
+        }
+      }
     }
   }
 
@@ -1120,6 +1238,7 @@
           }, { onConflict: "user_id" });
         }
       } catch {}
+      if (state.userId) { try { await unsubscribePush(); } catch {} }
       try { await sb.auth.signOut(); } catch {}
     } else {
       try { localStorage.removeItem(LS_SESSION); } catch {}
@@ -1199,6 +1318,7 @@
     p.location = $("#sch-location").value.trim();
 
     const wantNotify = $("#sch-notify").checked;
+    const hadNotify = !!(p.schedule && p.schedule.notify);
     if (wantNotify && "Notification" in window && Notification.permission === "default") {
       // 必须在用户点击保存的手势里申请权限
       try { Notification.requestPermission(); } catch {}
@@ -1217,6 +1337,14 @@
     ensureToday(p, nowDate());
     p.sound = $("#sch-sound").checked;
     persist();
+
+    if (state.cloud) {
+      if (wantNotify) {
+        ensurePushSubscription().then(() => syncPushReminders());
+      } else if (hadNotify) {
+        unsubscribePush();
+      }
+    }
 
     showScreen("main");
     renderMain();
@@ -1439,6 +1567,7 @@
     state.lastActiveAt = Date.now();
     persist();
     cloudStatusChanged();
+    syncPushReminders();
     renderMain();
     toast(resumed ? "继续计时。" : "开始计时。到点我会轻轻提醒你。", { duration: 4000 });
   }
@@ -1455,6 +1584,7 @@
     t.lunchReminded = true;
     persist();
     cloudStatusChanged();
+    syncPushReminders();
     renderMain();
     toast("去吃饭吧。", { duration: 3500 });
   }
@@ -1473,6 +1603,7 @@
     t.lunchReminded = true;
     persist();
     cloudStatusChanged();
+    syncPushReminders();
     renderMain();
   }
 
@@ -1505,6 +1636,7 @@
 
     persist();
     cloudStatusChanged();
+    syncPushReminders();
     renderMain();
     toast("今天到这儿。辛苦了。", { duration: 5000 });
 
@@ -1521,6 +1653,7 @@
     t.lunchReminded = true;
     persist();
     cloudStatusChanged();
+    syncPushReminders();
     renderMain();
   }
 
@@ -1549,6 +1682,7 @@
     t.status = "paused";
     persist();
     cloudStatusChanged();
+    syncPushReminders();
     renderMain();
     notify("半小时没有看到你的操作，计时自动暂停了。回来点「继续工作」接着计。", { duration: 9000 });
   }
@@ -2087,6 +2221,8 @@
           sb.from("feedback").delete().eq("user_id", uid),
           sb.from("days").delete().eq("user_id", uid),
           sb.from("presence").delete().eq("user_id", uid),
+          sb.from("push_reminders").delete().eq("user_id", uid),
+          sb.from("push_subscriptions").delete().eq("user_id", uid),
           sb.from("profiles").delete().eq("user_id", uid)
         ]);
         const bad = results.find((r) => r.error);
@@ -2334,6 +2470,7 @@
 
     if (state.profile && ensureToday(state.profile, now)) {
       persist();
+      syncPushReminders();
       if (state.screen === "main") renderMain();
       toast("新的一天。把今天的节奏定一下吧。", { duration: 6000 });
     }

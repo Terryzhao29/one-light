@@ -146,3 +146,23 @@ Supabase 控制台 → **Authentication → Email Templates → Magic Link**，
 | 最晚下班的人模拟 | 全站真实记录 |
 | 留言只存本机 | 对方能在「菜单 → 收到的留言」里看到 |
 | 换设备数据不互通 | 云端同步 |
+
+## 离线推送（Web Push）
+
+手机锁屏、或网页完全关闭后，到点也能收到系统通知。代码已经写好，需要一次性部署：
+
+1. **先在 SQL Editor 重新执行一次 `schema.sql`**（新增了 `push_subscriptions`、`push_reminders` 两张表）。
+2. **部署 Edge Function 并设置 VAPID 密钥**（需要 Supabase CLI，首次会要求浏览器登录）：
+   ```bash
+   cd ~/one-light
+   npx supabase login
+   npx supabase secrets set --env-file supabase/.env --project-ref przwafgipwbwhwnydjol
+   npx supabase functions deploy push-reminders --project-ref przwafgipwbwhwnydjol --no-verify-jwt
+   ```
+   - `supabase/.env` 里是生成好的 VAPID 公钥/私钥（已加入 `.gitignore`，不会提交到 GitHub）。
+   - 公钥已经填在 `config.js` 的 `vapidPublicKey`。
+3. **开启定时调用**：把 `supabase/push-cron.sql` 的内容贴进 SQL Editor 执行一次（pg_cron 每分钟调用一次函数；如果提示没有 pg_cron / pg_net，先去 Database → Extensions 里启用它们）。
+4. **在网页上开启**：菜单 →「修改作息」→ 勾选「系统通知（后台/离线也提醒）」→ 保存并允许通知权限。
+   - 之后每次开始工作/午休/继续工作，网页会把当天剩余的提醒时间写入 `push_reminders`。
+   - 页面开着时由页面本地提醒；页面关掉或手机锁屏超过 2 分钟，由 Edge Function 推送。
+   - iPhone 需要 iOS 16.4+，并先「添加到主屏幕」后从主屏幕图标打开。
