@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="day">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f5f3">
+  <meta name="description" content="一盏灯 —— 给还在屏幕前的你。记录你的作息，提醒你休息，下班后领一颗糖。">
+  <title>一盏灯</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-view="login">
+  <canvas id="lights" class="lights" aria-hidden="true"></canvas>
+  <div class="grain" aria-hidden="true"></div>
+
+  <header class="top">
+    <span id="clock" class="mono">--:--</span>
+    <div class="top-right">
+      <span id="header-candy" class="header-candy mono" hidden></span>
+      <button id="menu-btn" class="link mono" type="button" hidden>菜单</button>
+    </div>
+  </header>
+
+  <main class="app">
+
+    <!-- 登录 -->
+    <section id="screen-login" class="screen">
+      <div class="stage">
+        <p class="kicker mono">一盏灯</p>
+        <h1 class="headline">给还在屏幕前的你。</h1>
+        <p class="presence login-presence" id="login-presence">此刻，<span data-online>—</span> 个人正在工作——包括你这一盏。</p>
+
+        <form id="login-form" class="panel login-panel" novalidate>
+          <label class="field">
+            <span class="label mono">邮箱</span>
+            <input id="email" type="email" autocomplete="email" placeholder="you@company.com" spellcheck="false">
+          </label>
+
+          <label id="code-field" class="field" hidden>
+            <span class="label mono">验证码</span>
+            <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="邮件里的验证码">
+          </label>
+
+          <p id="login-hint" class="hint" hidden></p>
+          <p id="login-error" class="error" hidden></p>
+
+          <button id="login-btn" class="btn wide" type="submit">发送验证码</button>
+          <button id="resend-btn" class="link mono resend" type="button" hidden>重新发送</button>
+        </form>
+
+        <p class="login-note">登录只为了记住你的作息。不需要真实姓名。</p>
+      </div>
+    </section>
+
+    <!-- 设置作息 -->
+    <section id="screen-setup" class="screen" hidden>
+      <div class="stage stage-top">
+        <p class="kicker mono">作息</p>
+        <h1 class="headline small">把一天安排好。</h1>
+        <p class="setup-sub">到点会轻轻提醒你，不打扰你。</p>
+
+        <form id="setup-form" class="panel setup-panel" novalidate>
+          <div class="grid2">
+            <label class="field">
+              <span class="label mono">用户名</span>
+              <input id="sch-username" type="text" maxlength="20" placeholder="排行榜上显示的名字">
+            </label>
+            <label class="field">
+              <span class="label mono">工作地点</span>
+              <input id="sch-location" type="text" maxlength="20" placeholder="比如：上海 · 漕河泾">
+            </label>
+
+            <label class="field">
+              <span class="label mono">上班</span>
+              <button type="button" class="time-btn mono" data-for="sch-start">09:00</button>
+              <input id="sch-start" type="hidden" value="09:00">
+            </label>
+            <label class="field">
+              <span class="label mono">下班</span>
+              <button type="button" class="time-btn mono" data-for="sch-end">18:00</button>
+              <input id="sch-end" type="hidden" value="18:00">
+            </label>
+            <label class="field">
+              <span class="label mono">午休开始</span>
+              <button type="button" class="time-btn mono" data-for="sch-lunch-start">12:00</button>
+              <input id="sch-lunch-start" type="hidden" value="12:00">
+            </label>
+            <label class="field">
+              <span class="label mono">午休结束</span>
+              <button type="button" class="time-btn mono" data-for="sch-lunch-end">13:00</button>
+              <input id="sch-lunch-end" type="hidden" value="13:00">
+            </label>
+            <label class="field">
+              <span class="label mono">休息提醒</span>
+              <select id="sch-break">
+                <option value="60">每 1 小时</option>
+                <option value="90">每 1.5 小时</option>
+                <option value="120" selected>每 2 小时</option>
+                <option value="180">每 3 小时</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="label mono">提示音</span>
+              <span class="toggle"><input id="sch-sound" type="checkbox"><span class="track"></span></span>
+            </label>
+          </div>
+
+          <p id="setup-error" class="error" hidden></p>
+          <button class="btn wide" type="submit">保存</button>
+          <button id="setup-cancel" class="link mono resend" type="button" hidden>先不改了</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 主界面 -->
+    <section id="screen-main" class="screen" hidden>
+      <div class="stage" id="main-stage">
+        <p class="kicker mono" id="today-label">今天</p>
+        <h1 id="greeting" class="headline"></h1>
+
+        <div class="live-block" id="live-block">
+          <div class="live-count mono"><span data-online>—</span></div>
+          <p class="live-label mono">此刻，正在工作的人</p>
+          <div class="self-row" id="timer-block">
+            <span class="status">
+              <span id="status-dot" class="dot" data-state="idle"></span>
+              <span id="status-text" class="mono">尚未开始</span>
+            </span>
+            <span class="self-sep mono" aria-hidden="true">/</span>
+            <span class="self-time mono">已工作 <span id="timer">00:00:00</span></span>
+          </div>
+        </div>
+
+        <p id="schedule-line" class="schedule mono"></p>
+
+        <div id="actions" class="actions"></div>
+
+        <!-- 下班后的总结 -->
+        <section id="done-block" class="done" hidden>
+          <div class="done-total">
+            <span class="label mono">今天工作了</span>
+            <p class="total" id="total-time">0 分钟</p>
+            <p class="total-sub mono" id="total-sub"></p>
+            <button id="resume-btn" class="link mono resume" type="button" hidden>继续工作</button>
+          </div>
+
+          <div class="block" id="candy-block">
+            <button id="claim-btn" class="btn" type="button">领取今日份的糖</button>
+            <article id="candy-card" class="candy-card" hidden>
+              <div id="candy-art" class="art" aria-hidden="true"></div>
+              <p id="candy-text" class="sugar"></p>
+              <p id="candy-date" class="stamp mono"></p>
+              <p id="candy-total" class="candy-total mono" hidden></p>
+            </article>
+          </div>
+
+          <div id="note-block" class="block" hidden>
+            <p class="late-line" id="late-line"></p>
+            <textarea id="note" class="note" rows="2" maxlength="80" placeholder="写一句话给他（可以不写）"></textarea>
+            <div class="actions">
+              <button id="gift-btn" class="btn" type="button">把糖送给他</button>
+              <button id="send-btn" class="btn ghost" type="button">只留一句话</button>
+              <button id="skip-btn" class="link mono" type="button">算了</button>
+            </div>
+            <p id="sent-line" class="sent mono" hidden></p>
+          </div>
+        </section>
+      </div>
+
+      <aside id="board" class="board" aria-label="工作时长排名">
+        <div class="board-head">
+          <span class="label mono">工作时长 · 排名</span>
+        </div>
+        <div class="board-tabs" role="tablist">
+          <button class="board-tab mono active" data-period="day" type="button" role="tab">日</button>
+          <button class="board-tab mono" data-period="month" type="button" role="tab">月</button>
+          <button class="board-tab mono" data-period="year" type="button" role="tab">年</button>
+        </div>
+        <ol class="board-list" id="board-list"></ol>
+        <p class="board-empty" id="board-empty" hidden></p>
+      </aside>
+
+      <footer class="bottom">
+        <button id="feedback-btn" class="link mono" type="button">意见与反馈</button>
+      </footer>
+    </section>
+
+  </main>
+
+  <!-- 菜单 -->
+  <div id="menu" class="overlay" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="账户">
+      <p class="sheet-kicker mono">账户</p>
+      <p id="menu-name" class="menu-name"></p>
+      <p id="menu-email" class="menu-email"></p>
+      <p id="menu-mode" class="menu-mode mono"></p>
+
+      <div class="sheet-divider"></div>
+      <p class="label mono">今日工时</p>
+      <p id="menu-today" class="menu-today">—</p>
+      <p id="menu-candy" class="menu-candy mono"></p>
+
+      <div class="sheet-divider"></div>
+      <p class="label mono">最近 7 天</p>
+      <div id="chart" class="chart" aria-hidden="true"></div>
+
+      <div id="inbox-section">
+        <div class="sheet-divider"></div>
+        <p class="label mono">收到的留言 <span id="inbox-count" class="inbox-count"></span></p>
+        <div id="inbox" class="inbox"></div>
+      </div>
+
+      <div class="sheet-actions">
+        <button id="edit-schedule" class="link mono" type="button">修改作息</button>
+        <button id="menu-feedback" class="link mono" type="button">意见与反馈</button>
+        <button id="logout-btn" class="link mono" type="button">退出登录</button>
+        <button id="menu-close" class="link mono" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 反馈 -->
+  <div id="feedback" class="overlay" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="意见与反馈">
+      <p class="sheet-kicker mono">意见与反馈</p>
+      <p class="feedback-sub">哪里让你别扭，或者你希望它变成什么样，都可以说。</p>
+      <textarea id="feedback-text" class="note" rows="4" maxlength="300" placeholder="写点什么……"></textarea>
+      <div class="sheet-actions">
+        <button id="feedback-send" class="btn" type="button">提交</button>
+        <button id="feedback-close" class="link mono" type="button">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 时间滚轮选择 -->
+  <div id="time-picker" class="overlay" hidden>
+    <div class="picker sheet" role="dialog" aria-modal="true" aria-label="选择时间">
+      <p class="sheet-kicker mono">选择时间</p>
+      <div class="picker-cols">
+        <div class="picker-col" id="pick-hour" aria-label="小时"></div>
+        <span class="picker-colon mono">:</span>
+        <div class="picker-col" id="pick-minute" aria-label="分钟"></div>
+      </div>
+      <div class="picker-actions">
+        <button id="pick-ok" class="btn" type="button">确定</button>
+        <button id="pick-cancel" class="link mono" type="button">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="vendor/supabase.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1929 @@
+/* 一盏灯 —— 上班陪伴 · 第一步原型（本地存储） */
+(() => {
+  "use strict";
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  /* ================= 常量 ================= */
+
+  const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+  const LS_USERS = "one-light:users";
+  const LS_SESSION = "one-light:session";
+  const LS_FEEDBACK = "one-light:feedback";
+
+  const GREETINGS = [
+    { from: 0, to: 5, lines: [
+      "凌晨。别再改了，明天再说。",
+      "这个点还没睡的人，值得被温柔对待。",
+      "天快亮了。熬过去之后，一定要好好睡一觉。"
+    ]},
+    { from: 5, to: 8, lines: [
+      "天还没完全亮，你已经在这了。",
+      "早。城市刚醒，你先醒。",
+      "这个时间还醒着的人，今天会顺利的。"
+    ]},
+    { from: 8, to: 11, lines: [
+      "上午好。咖啡还热吗？",
+      "今天的第一件事，不着急也来得及。",
+      "早上的光斜进来，正好落在你的桌上。"
+    ]},
+    { from: 11, to: 13, lines: [
+      "快中午了。先别想工作，想一下待会儿吃什么。",
+      "这个点，胃比脑子诚实。",
+      "去吃饭吧，工作是吃不完的。"
+    ]},
+    { from: 13, to: 15, lines: [
+      "这个点最困。揉一下眼睛，看看窗外。",
+      "眼皮在打架的话，闭 90 秒也完全可以。",
+      "下午两点多，是一天里最长的十分钟。"
+    ]},
+    { from: 15, to: 18, lines: [
+      "再撑一会儿，就快到了。",
+      "今天的你，已经完成了大部分。",
+      "窗外天色在变，你也是。"
+    ]},
+    { from: 18, to: 20, lines: [
+      "下班时间到了。你可以走了——真的。",
+      "天要黑了。今天辛苦了。",
+      "如果没有非做不可的事，就回家吧。"
+    ]},
+    { from: 20, to: 23, lines: [
+      "还在。灯还亮着。",
+      "这个点还坐着的人，我都懂。",
+      "晚上的办公室很安静，只有你和屏幕。"
+    ]},
+    { from: 23, to: 24, lines: [
+      "已经很晚了。你比大多数人都撑得久。",
+      "现在这个时间，请记得，这不是你的错。",
+      "别再改了。明天再看，会更好。"
+    ]}
+  ];
+
+  const DONE_LINES = [
+    "今天到这儿。剩下的，明天再说。",
+    "灯可以先关一盏了。",
+    "辛苦了。今天的时间，已经记下了。"
+  ];
+
+  const SUGAR = [
+    "今天你已经做得够多了。",
+    "不必每件事都做到最好，做到及格也可以。",
+    "你不需要向任何人解释你的疲惫。",
+    "喝水了吗？没有的话，现在就去。",
+    "此刻的你已经比早上的你更靠近回家。",
+    "慢一点，没人真的在计时。",
+    "你不是效率工具，你是个人。",
+    "休息不是奖励，是必需品。",
+    "今天没有崩溃，就是成功的一天。",
+    "有人在乎你过得怎么样，比如现在写这句话的我。",
+    "如果今天很难，那也只是今天。",
+    "你已经很努力地在生活了。",
+    "允许自己发一会儿呆。",
+    "不是所有消息都要立刻回。",
+    "你的价值不由下午的产出决定。",
+    "站起来走两步，回来世界还在。",
+    "今天有好好吃一顿饭吗？",
+    "累，说明你认真活过这一天。",
+    "明天的事，明天再做也来得及。",
+    "你不是懒，你只是需要充电。",
+    "关掉几个标签页，会轻松一点。",
+    "可以的话，早点下班。",
+    "你在撑着的这段时间，我看得见。",
+    "深呼吸。一次。再来一次。",
+    "今天也辛苦了，真的。",
+    "不完美的一天，也是一种一天。",
+    "有人此刻也正望着屏幕发呆，你不是一个人。",
+    "你那点小小的坚持，很了不起。",
+    "别拿自己和别人比，你们的表不一样。",
+    "今晚，对自己好一点。"
+  ];
+
+  const ARTS = [
+    { name: "月亮", svg: `<svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>` },
+    { name: "星星", svg: `<svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>` },
+    { name: "云", svg: `<svg viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>` },
+    { name: "咖啡", svg: `<svg viewBox="0 0 24 24"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><line x1="6" y1="1" x2="6" y2="4"/><line x1="10" y1="1" x2="10" y2="4"/><line x1="14" y1="1" x2="14" y2="4"/></svg>` },
+    { name: "风", svg: `<svg viewBox="0 0 24 24"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/></svg>` },
+    { name: "伞", svg: `<svg viewBox="0 0 24 24"><path d="M23 12a11.05 11.05 0 0 0-22 0zm-5 7a3 3 0 0 1-6 0v-7"/></svg>` },
+    { name: "纸飞机", svg: `<svg viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>` },
+    { name: "耳机", svg: `<svg viewBox="0 0 24 24"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>` },
+    { name: "日出", svg: `<svg viewBox="0 0 24 24"><path d="M17 18a5 5 0 0 0-10 0"/><line x1="12" y1="2" x2="12" y2="9"/><line x1="4.22" y1="10.22" x2="5.64" y2="11.64"/><line x1="1" y1="18" x2="3" y2="18"/><line x1="21" y1="18" x2="23" y2="18"/><line x1="18.36" y1="11.64" x2="19.78" y2="10.22"/><line x1="23" y1="22" x2="1" y2="22"/><polyline points="8 6 12 2 16 6"/></svg>` },
+    { name: "水滴", svg: `<svg viewBox="0 0 24 24"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>` },
+    { name: "心", svg: `<svg viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>` },
+    { name: "月亮背面", svg: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18"/></svg>` }
+  ];
+
+  const LATE_HANDLES = [
+    "还在改第八版方案的人",
+    "27 楼靠窗的那盏灯",
+    "楼下便利店最后一个客人",
+    "在会议室睡着的人",
+    "显示器亮着、人已经发呆的人",
+    "凌晨还在回消息的人",
+    "把咖啡当晚饭的人",
+    "最后一个关灯的同事"
+  ];
+
+  /* ================= 预览参数 ================= */
+
+  const params = new URLSearchParams(window.location.search);
+  const timeOverride = (() => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(params.get("t") || "");
+    if (!m) return null;
+    return { h: Math.min(23, Number(m[1])), min: Math.min(59, Number(m[2])) };
+  })();
+  if (params.has("still")) document.documentElement.dataset.still = "1";
+
+  function nowDate(base = new Date()) {
+    if (!timeOverride) return base;
+    const d = new Date(base);
+    d.setHours(timeOverride.h, timeOverride.min, 0, 0);
+    return d;
+  }
+
+  /* ================= 云端（Supabase） ================= */
+
+  const CONFIG = window.ONE_LIGHT_CONFIG || {};
+  const forceLocal = params.has("local"); // 调试用：?local=1 强制本地模式
+  let sb = null;
+  if (!forceLocal && CONFIG.supabaseUrl && CONFIG.supabaseAnonKey && window.supabase) {
+    try {
+      sb = window.supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseAnonKey, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
+      });
+    } catch (e) {
+      console.warn("Supabase 初始化失败，退回本地模式。", e);
+    }
+  }
+  const cloudEnabled = !!sb;
+
+  /* ================= 状态 ================= */
+
+  const state = {
+    screen: "login",
+    email: null,
+    profile: null,
+    pendingAuth: null,
+    lastGreeting: "",
+    candyKey: null,
+    dotColor: "11,11,11",
+    reduceMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    cloud: cloudEnabled,
+    userId: null,
+    inbox: [],
+    unread: 0,
+    candyTotal: 0,
+    boardPeriod: "day",
+    boardRows: []
+  };
+
+  /* ================= 小工具 ================= */
+
+  const pad = (n) => String(n).padStart(2, "0");
+
+  function dayKey(d = new Date()) {
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function hashString(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  const pick = (list, seed) => list[seed % list.length];
+
+  function fmtHM(d) {
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function fmtMinutes(min) {
+    return `${pad(Math.floor(min / 60) % 24)}:${pad(min % 60)}`;
+  }
+
+  function fmtDuration(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return `${pad(h)}:${pad(m)}:${pad(s)}`;
+  }
+
+  function humanDuration(ms) {
+    const mins = Math.round(ms / 60000);
+    if (mins < 1) return "不到 1 分钟";
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) return `${m} 分钟`;
+    return m ? `${h} 小时 ${m} 分` : `${h} 小时`;
+  }
+
+  function mdLabel(dateKeyStr) {
+    const parts = String(dateKeyStr).split("-");
+    return `${Number(parts[1])}月${Number(parts[2])}日`;
+  }
+
+  function minutesOfDay(d) {
+    return d.getHours() * 60 + d.getMinutes();
+  }
+
+  function timeToday(hhmm, now) {
+    const [h, m] = (hhmm || "00:00").split(":").map(Number);
+    const d = new Date(now);
+    d.setHours(h || 0, m || 0, 0, 0);
+    return d.getTime();
+  }
+
+  const isEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    }[c]));
+  }
+
+  /* ================= 存储 ================= */
+
+  function loadUsers() {
+    try { return JSON.parse(localStorage.getItem(LS_USERS) || "{}") || {}; }
+    catch { return {}; }
+  }
+  function saveUsers(users) {
+    try { localStorage.setItem(LS_USERS, JSON.stringify(users)); } catch { /* 隐私模式 */ }
+  }
+  function getSession() {
+    try { return localStorage.getItem(LS_SESSION); } catch { return null; }
+  }
+  function persist() {
+    if (!state.email || !state.profile) return;
+    const users = loadUsers();
+    users[state.email] = state.profile;
+    saveUsers(users);
+    queueCloudSave();
+  }
+
+  /* ================= 云端读写 ================= */
+
+  let cloudSaveTimer = 0;
+
+  function queueCloudSave() {
+    if (!state.cloud || !state.userId) return;
+    clearTimeout(cloudSaveTimer);
+    cloudSaveTimer = setTimeout(cloudSave, 500);
+  }
+
+  function dayToRow(t) {
+    return {
+      user_id: state.userId,
+      date: t.date,
+      status: t.status,
+      worked_ms: Math.round(t.workedMs || 0),
+      lunch_ms: Math.round(t.lunchMs || 0),
+      started_at: t.startedAt ? new Date(t.startedAt).toISOString() : null,
+      lunch_started_at: t.lunchStartedAt ? new Date(t.lunchStartedAt).toISOString() : null,
+      ended_at: t.endedAt ? new Date(t.endedAt).toISOString() : null,
+      candy_claimed: !!t.candyClaimed,
+      candy_given: !!t.candyGiven,
+      message: t.message || "",
+      message_resolved: !!t.messageResolved,
+      sent_text: t.sentText || "",
+      late_user: t.latePerson && t.latePerson.userId ? t.latePerson.userId : null,
+      late_handle: t.latePerson ? t.latePerson.handle : null,
+      late_time: t.latePerson ? t.latePerson.time : null,
+      late_self: !!(t.latePerson && t.latePerson.self),
+      last_break_at: t.lastBreakAt ? new Date(t.lastBreakAt).toISOString() : null,
+      lunch_reminded: !!t.lunchReminded
+    };
+  }
+
+  function rowToDay(r) {
+    return {
+      date: r.date,
+      status: r.status || "idle",
+      startedAt: r.started_at ? Date.parse(r.started_at) : null,
+      workedMs: Number(r.worked_ms || 0),
+      lunchStartedAt: r.lunch_started_at ? Date.parse(r.lunch_started_at) : null,
+      lunchMs: Number(r.lunch_ms || 0),
+      lastBreakAt: r.last_break_at ? Date.parse(r.last_break_at) : null,
+      lunchReminded: !!r.lunch_reminded,
+      endedAt: r.ended_at ? Date.parse(r.ended_at) : null,
+      candyClaimed: !!r.candy_claimed,
+      candyGiven: !!r.candy_given,
+      message: r.message || "",
+      messageResolved: !!r.message_resolved,
+      sentText: r.sent_text || "",
+      latePerson: r.late_handle ? {
+        userId: r.late_user || null,
+        handle: r.late_handle,
+        time: r.late_time || "",
+        self: !!r.late_self
+      } : null
+    };
+  }
+
+  async function cloudSave() {
+    if (!state.cloud || !state.userId || !state.profile) return;
+    const p = state.profile;
+    try {
+      await sb.from("profiles").upsert({
+        user_id: state.userId,
+        email: p.email,
+        handle: p.handle || null,
+        username: p.username || null,
+        location: p.location || null,
+        schedule: p.schedule,
+        sound: !!p.sound
+      }, { onConflict: "user_id" });
+
+      await sb.from("days").upsert(dayToRow(p.today), { onConflict: "user_id,date" });
+    } catch (e) {
+      console.warn("云端保存失败", e);
+    }
+  }
+
+  async function loadCloudProfile(email, userId) {
+    const { data: prof, error } = await sb.from("profiles")
+      .select("*").eq("user_id", userId).maybeSingle();
+    if (error) console.warn("读取账户失败", error);
+
+    const profile = createProfile(email);
+    profile.handle = (prof && prof.handle) || pick(LATE_HANDLES, hashString(userId));
+    profile.username = (prof && prof.username) || "";
+    profile.location = (prof && prof.location) || "";
+    profile.schedule = (prof && prof.schedule) || null;
+    profile.sound = !!(prof && prof.sound);
+
+    if (!prof) {
+      const { error: insertError } = await sb.from("profiles").insert({
+        user_id: userId,
+        email,
+        handle: profile.handle,
+        username: null,
+        location: null,
+        schedule: null,
+        sound: false
+      });
+      if (insertError) console.warn("创建账户失败", insertError);
+    }
+
+    const since = new Date();
+    since.setDate(since.getDate() - 29);
+    const { data: rows, error: daysError } = await sb.from("days")
+      .select("*").gte("date", dayKey(since)).order("date", { ascending: true });
+    if (daysError) console.warn("读取记录失败", daysError);
+
+    const today = dayKey(nowDate());
+    profile.history = {};
+    for (const r of rows || []) {
+      profile.history[r.date] = Number(r.worked_ms || 0);
+      if (r.date === today) profile.today = rowToDay(r);
+    }
+
+    return profile;
+  }
+
+  async function loadInbox() {
+    if (!state.cloud || !state.userId) return;
+    const { data, error } = await sb.from("messages")
+      .select("*").eq("to_user", state.userId)
+      .order("created_at", { ascending: false }).limit(20);
+    if (error) { console.warn("读取留言失败", error); return; }
+    state.inbox = data || [];
+    state.unread = state.inbox.filter((m) => !m.read).length;
+  }
+
+  async function loadCandyTotal() {
+    if (!state.profile) { state.candyTotal = 0; return; }
+    if (!state.cloud) {
+      state.candyTotal = state.profile.candyTotal || 0;
+      return;
+    }
+    try {
+      const { count, error } = await sb.from("days")
+        .select("*", { count: "exact", head: true })
+        .eq("user_id", state.userId)
+        .eq("candy_claimed", true);
+      if (!error) state.candyTotal = count || 0;
+    } catch (e) { /* 离线时保持旧值 */ }
+  }
+
+  async function markInboxRead() {
+    if (!state.cloud || !state.unread) return;
+    const ids = state.inbox.filter((m) => !m.read).map((m) => m.id);
+    if (!ids.length) return;
+    const { error } = await sb.from("messages").update({ read: true }).in("id", ids);
+    if (error) { console.warn("标记留言已读失败", error); return; }
+    state.inbox.forEach((m) => { m.read = true; });
+    state.unread = 0;
+  }
+
+  async function heartbeat() {
+    if (!state.cloud || !state.userId || !state.profile) return;
+    try {
+      await sb.from("presence").upsert({
+        user_id: state.userId,
+        last_seen: new Date().toISOString(),
+        working: state.profile.today.status === "working"
+      }, { onConflict: "user_id" });
+    } catch (e) { /* 离线时忽略 */ }
+  }
+
+  async function fetchOnlineCloud() {
+    if (!state.cloud) return;
+    try {
+      const res = await fetch(`${CONFIG.supabaseUrl}/rest/v1/rpc/online_workers`, {
+        method: "POST",
+        headers: {
+          apikey: CONFIG.supabaseAnonKey,
+          Authorization: `Bearer ${CONFIG.supabaseAnonKey}`,
+          "Content-Type": "application/json"
+        },
+        body: "{}"
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      if (typeof data === "number") setOnlineText(Math.max(0, data));
+    } catch (e) {
+      console.warn("在线人数读取失败", e);
+    }
+  }
+
+  function cloudStatusChanged() {
+    if (!state.cloud) return;
+    heartbeat();
+    fetchOnlineCloud();
+    loadBoard();
+  }
+
+  async function resolveLateWorker(t) {
+    if (!state.cloud || !state.userId) return;
+    try {
+      const { data, error } = await sb.rpc("latest_worker", { p_date: t.date });
+      if (error) throw error;
+      if (Array.isArray(data) && data.length) {
+        const row = data[0];
+        t.latePerson = {
+          userId: row.user_id,
+          handle: row.handle || "一个还在加班的人",
+          time: fmtHM(new Date(row.ended_at)),
+          self: false
+        };
+      } else {
+        t.latePerson = {
+          userId: state.userId,
+          handle: state.profile.handle || "你",
+          time: fmtHM(new Date(t.endedAt || Date.now())),
+          self: true
+        };
+      }
+    } catch (e) {
+      console.warn("获取最晚下班的人失败", e);
+      t.latePerson = lateInfo(t.date, t.endedAt);
+    }
+    persist();
+    if (state.profile && state.profile.today === t && t.status === "done" && state.screen === "main") {
+      renderLateLine(t);
+    }
+  }
+
+  async function sendCloudMessage(t, kind, text) {
+    if (!state.cloud || !state.userId) return true;
+    if (!t.latePerson || !t.latePerson.userId) return false;
+    const { error } = await sb.from("messages").insert({
+      from_user: state.userId,
+      to_user: t.latePerson.userId,
+      body: text || "",
+      candy: kind === "gift",
+      date: t.date
+    });
+    if (error) {
+      console.warn("留言发送失败", error);
+      return false;
+    }
+    return true;
+  }
+
+  function defaultSchedule() {
+    return { start: "09:00", end: "18:00", lunchStart: "12:00", lunchEnd: "13:00", breakEvery: 120 };
+  }
+
+  function freshDay(date) {
+    return {
+      date,
+      status: "idle",
+      startedAt: null,
+      workedMs: 0,
+      lunchStartedAt: null,
+      lunchMs: 0,
+      lastBreakAt: null,
+      lunchReminded: false,
+      endedAt: null,
+      candyClaimed: false,
+      candyGiven: false,
+      message: "",
+      messageResolved: false,
+      sentText: "",
+      latePerson: null
+    };
+  }
+
+  function createProfile(email) {
+    return {
+      email,
+      handle: "",
+      username: "",
+      location: "",
+      candyTotal: 0,
+      createdAt: Date.now(),
+      schedule: null,
+      sound: false,
+      history: {},
+      today: freshDay(dayKey(nowDate()))
+    };
+  }
+
+  function loadAccount(email) {
+    const users = loadUsers();
+    let p = users[email];
+    if (!p) p = createProfile(email);
+    p.history = p.history || {};
+    if (!p.today || !p.today.date) p.today = freshDay(dayKey(nowDate()));
+    return p;
+  }
+
+  function ensureToday(p, now) {
+    const key = dayKey(now);
+    if (p.today && p.today.date === key) return false;
+
+    if (p.today) {
+      const t = p.today;
+      let ms = t.workedMs || 0;
+      if (t.status === "working" && t.startedAt) {
+        ms += Math.max(0, Math.min(now.getTime() - t.startedAt, 16 * 3600 * 1000));
+      }
+      if (ms > 0) p.history[t.date] = Math.max(p.history[t.date] || 0, ms);
+      const keys = Object.keys(p.history).sort();
+      while (keys.length > 30) delete p.history[keys.shift()];
+    }
+
+    p.today = freshDay(key);
+    return true;
+  }
+
+  /* ================= 界面切换 ================= */
+
+  function showScreen(name) {
+    state.screen = name;
+    $$(".screen").forEach((s) => { s.hidden = s.id !== "screen-" + name; });
+    document.body.dataset.view = name;
+    const menuBtn = $("#menu-btn");
+    menuBtn.hidden = !(name === "main" && !!state.email);
+    renderCandyTotal();
+  }
+
+  /* ================= 登录 ================= */
+
+  function showLoginError(msg) {
+    const el = $("#login-error");
+    el.textContent = msg;
+    el.hidden = false;
+  }
+
+  function authErrorText(e) {
+    const msg = (e && e.message) || "";
+    if (/rate limit|too many/i.test(msg)) return "发送太频繁了，过一会儿再试。";
+    if (/expired|invalid.*(token|otp)|token.*expired/i.test(msg)) return "验证码不对或已过期，重新发一个吧。";
+    if (/email.*(invalid|not valid)/i.test(msg)) return "这个邮箱好像不太对。";
+    return msg || "出了点问题，再试一次。";
+  }
+
+  async function sendCode() {
+    const email = $("#email").value.trim().toLowerCase();
+    if (!isEmail(email)) { showLoginError("请输入一个有效的邮箱地址。"); return; }
+
+    if (state.cloud) {
+      const btn = $("#login-btn");
+      btn.disabled = true;
+      btn.textContent = "发送中…";
+      $("#login-error").hidden = true;
+      try {
+        const { error } = await sb.auth.signInWithOtp({
+          email,
+          options: { shouldCreateUser: true }
+        });
+        if (error) throw error;
+
+        state.pendingAuth = { email, cloud: true, expires: Date.now() + 10 * 60 * 1000 };
+        $("#email").readOnly = true;
+        $("#code-field").hidden = false;
+        $("#code").value = "";
+        $("#login-hint").hidden = false;
+        $("#login-hint").textContent = `验证码已经发到 ${email}，10 分钟内有效。没收到的话，看看垃圾邮件。`;
+        $("#login-btn").textContent = "验证并进入";
+        $("#resend-btn").hidden = false;
+        $("#code").focus();
+      } catch (e) {
+        showLoginError(authErrorText(e));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = $("#code-field").hidden ? "发送验证码" : "验证并进入";
+      }
+      return;
+    }
+
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    state.pendingAuth = { email, code, expires: Date.now() + 10 * 60 * 1000 };
+
+    $("#email").readOnly = true;
+    $("#code-field").hidden = false;
+    $("#code").value = "";
+    $("#login-error").hidden = true;
+    $("#login-hint").hidden = false;
+    $("#login-hint").textContent =
+      `演示版：验证码是 ${code.slice(0, 3)} ${code.slice(3)}。接入后端后，验证码会发到你的邮箱。`;
+    $("#login-btn").textContent = "验证并进入";
+    $("#resend-btn").hidden = false;
+    $("#code").focus();
+  }
+
+  async function verifyCode() {
+    const pending = state.pendingAuth;
+    if (!pending) return;
+    const code = $("#code").value.replace(/\s+/g, "");
+
+    if (state.cloud && pending.cloud) {
+      if (!code) { showLoginError("请输入验证码。"); return; }
+      const btn = $("#login-btn");
+      btn.disabled = true;
+      btn.textContent = "验证中…";
+      try {
+        let { data, error } = await sb.auth.verifyOtp({
+          email: pending.email,
+          token: code,
+          type: "email"
+        });
+        if (error) {
+          // 新用户第一次登录时，验证码属于 signup 类型，再试一次
+          const retry = await sb.auth.verifyOtp({
+            email: pending.email,
+            token: code,
+            type: "signup"
+          });
+          if (!retry.error && retry.data && retry.data.session) {
+            data = retry.data;
+            error = null;
+          }
+        }
+        if (error) throw error;
+        if (!data.session) throw new Error("没有拿到登录状态，请再试一次。");
+        state.pendingAuth = null;
+        $("#email").readOnly = false;
+        await enterAccount(pending.email);
+      } catch (e) {
+        showLoginError(authErrorText(e));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "验证并进入";
+      }
+      return;
+    }
+
+    if (Date.now() > pending.expires) {
+      showLoginError("验证码过期了，重新发一个吧。");
+      return;
+    }
+    if (code !== pending.code) {
+      showLoginError("验证码不对，再看一眼。");
+      return;
+    }
+
+    state.pendingAuth = null;
+    try { localStorage.setItem(LS_SESSION, pending.email); } catch {}
+    $("#email").readOnly = false;
+    await enterAccount(pending.email);
+  }
+
+  async function enterAccount(email) {
+    let profile;
+
+    if (state.cloud) {
+      try {
+        const { data: { session } } = await sb.auth.getSession();
+        if (!session) {
+          resetLogin();
+          showScreen("login");
+          return;
+        }
+        state.userId = session.user.id;
+        profile = await loadCloudProfile(email || session.user.email, state.userId);
+        await loadInbox();
+      } catch (e) {
+        console.warn("云端登录失败，退回本地模式", e);
+        toast("云端连接失败，先用本地模式。", { duration: 5000 });
+        state.cloud = false;
+        profile = loadAccount(email);
+      }
+    } else {
+      profile = loadAccount(email);
+    }
+
+    ensureToday(profile, nowDate());
+
+    state.email = profile.email || email;
+    state.profile = profile;
+    state.lastGreeting = "";
+    state.candyKey = null;
+
+    persist();
+    await loadCandyTotal();
+
+    if (profile.schedule) {
+      showScreen("main");
+      renderMain();
+    } else {
+      openSetup(false);
+    }
+
+    loadBoard();
+
+    if (state.cloud) {
+      heartbeat();
+      fetchOnlineCloud();
+      if (state.unread > 0) {
+        setTimeout(() => {
+          toast(`有人给你留了 ${state.unread} 条话，在右上角菜单里看。`, { duration: 7000 });
+        }, 900);
+      }
+    }
+  }
+
+  function resetLogin() {
+    $("#email").value = "";
+    $("#email").readOnly = false;
+    $("#code").value = "";
+    $("#code-field").hidden = true;
+    $("#login-hint").hidden = true;
+    $("#login-error").hidden = true;
+    $("#login-btn").textContent = "发送验证码";
+    $("#resend-btn").hidden = true;
+  }
+
+  async function logout() {
+    if (state.cloud) {
+      try {
+        if (state.userId) {
+          await sb.from("presence").upsert({
+            user_id: state.userId,
+            last_seen: new Date(0).toISOString(),
+            working: false
+          }, { onConflict: "user_id" });
+        }
+      } catch {}
+      try { await sb.auth.signOut(); } catch {}
+    } else {
+      try { localStorage.removeItem(LS_SESSION); } catch {}
+    }
+
+    state.email = null;
+    state.profile = null;
+    state.userId = null;
+    state.pendingAuth = null;
+    state.lastGreeting = "";
+    state.candyKey = null;
+    state.inbox = [];
+    state.unread = 0;
+
+    closeMenu();
+    closeFeedback();
+    resetLogin();
+    showScreen("login");
+    if (state.cloud) fetchOnlineCloud();
+  }
+
+  /* ================= 设置作息 ================= */
+
+  function openSetup(fromMenu) {
+    const p = state.profile;
+    if (!p) return;
+    const s = p.schedule || defaultSchedule();
+
+    $("#sch-username").value = p.username || (p.email || "").split("@")[0] || "";
+    $("#sch-location").value = p.location || "";
+    setTimeField("sch-start", s.start);
+    setTimeField("sch-end", s.end);
+    setTimeField("sch-lunch-start", s.lunchStart);
+    setTimeField("sch-lunch-end", s.lunchEnd);
+    $("#sch-break").value = String(s.breakEvery || 120);
+    $("#sch-sound").checked = !!p.sound;
+
+    $("#setup-error").hidden = true;
+    $("#setup-cancel").hidden = !fromMenu;
+    showScreen("setup");
+  }
+
+  function saveSetup(e) {
+    e.preventDefault();
+    const p = state.profile;
+    if (!p) return;
+
+    const start = $("#sch-start").value;
+    const end = $("#sch-end").value;
+    const ls = $("#sch-lunch-start").value;
+    const le = $("#sch-lunch-end").value;
+
+    if (!start || !end) { showSetupError("上下班时间都要填。"); return; }
+    if (start >= end) { showSetupError("下班时间要晚于上班时间。"); return; }
+    if (ls && le && ls >= le) { showSetupError("午休结束要晚于午休开始。"); return; }
+
+    p.username = $("#sch-username").value.trim() || (p.email || "").split("@")[0] || "匿名";
+    p.location = $("#sch-location").value.trim();
+
+    p.schedule = {
+      start,
+      end,
+      lunchStart: ls || "12:00",
+      lunchEnd: le || "13:00",
+      breakEvery: Number($("#sch-break").value) || 120
+    };
+    p.sound = $("#sch-sound").checked;
+    persist();
+
+    showScreen("main");
+    renderMain();
+    toast("作息存好了。", { duration: 3500 });
+  }
+
+  function showSetupError(msg) {
+    const el = $("#setup-error");
+    el.textContent = msg;
+    el.hidden = false;
+  }
+
+  /* ================= 时间滚轮 ================= */
+
+  const PICK_ITEM_H = 36;
+  let pickerTarget = null;
+
+  function setTimeField(id, value) {
+    const input = document.getElementById(id);
+    if (input) input.value = value;
+    const btn = document.querySelector(`.time-btn[data-for="${id}"]`);
+    if (btn) btn.textContent = value;
+  }
+
+  function buildPickerColumn(col, count) {
+    if (!col || col.childElementCount) return;
+    const frag = document.createDocumentFragment();
+
+    const top = document.createElement("div");
+    top.className = "pick-spacer";
+    frag.appendChild(top);
+
+    for (let i = 0; i < count; i++) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "pick-item";
+      b.dataset.v = String(i);
+      b.textContent = pad(i);
+      frag.appendChild(b);
+    }
+
+    const bottom = document.createElement("div");
+    bottom.className = "pick-spacer";
+    frag.appendChild(bottom);
+
+    col.appendChild(frag);
+  }
+
+  function pickIndex(col) {
+    const max = Math.max(0, col.querySelectorAll(".pick-item").length - 1);
+    return Math.max(0, Math.min(max, Math.round(col.scrollTop / PICK_ITEM_H)));
+  }
+
+  function markPick(col) {
+    const index = pickIndex(col);
+    col.querySelectorAll(".pick-item").forEach((el, i) => {
+      el.classList.toggle("active", i === index);
+    });
+    return index;
+  }
+
+  function openPicker(targetId) {
+    const input = document.getElementById(targetId);
+    if (!input) return;
+
+    pickerTarget = targetId;
+    const hourCol = $("#pick-hour");
+    const minuteCol = $("#pick-minute");
+    buildPickerColumn(hourCol, 24);
+    buildPickerColumn(minuteCol, 60);
+
+    const [h, m] = (input.value || "09:00").split(":").map(Number);
+    $("#time-picker").hidden = false;
+
+    requestAnimationFrame(() => {
+      hourCol.scrollTop = (h || 0) * PICK_ITEM_H;
+      minuteCol.scrollTop = (m || 0) * PICK_ITEM_H;
+      markPick(hourCol);
+      markPick(minuteCol);
+    });
+  }
+
+  function closePicker() {
+    $("#time-picker").hidden = true;
+    pickerTarget = null;
+  }
+
+  function confirmPicker() {
+    if (!pickerTarget) { closePicker(); return; }
+    const h = markPick($("#pick-hour"));
+    const m = markPick($("#pick-minute"));
+    setTimeField(pickerTarget, `${pad(h)}:${pad(m)}`);
+    closePicker();
+  }
+
+  /* ================= 主界面 ================= */
+
+  function elapsedMs(p, now) {
+    const t = p.today;
+    let ms = t.workedMs || 0;
+    if (t.status === "working" && t.startedAt) {
+      ms += Math.max(0, now.getTime() - t.startedAt);
+    }
+    return ms;
+  }
+
+  function getBucket(hour) {
+    for (const b of GREETINGS) {
+      if (hour >= b.from && hour < b.to) return b;
+    }
+    return GREETINGS[GREETINGS.length - 1];
+  }
+
+  function greetingFor(now) {
+    const p = state.profile;
+    if (p && p.today.status === "done") {
+      return pick(DONE_LINES, hashString(p.today.date + ":done:" + p.email));
+    }
+    const bucket = getBucket(now.getHours());
+    const seed = hashString(dayKey(now) + ":greeting:" + bucket.from + ":" + (state.email || ""));
+    return pick(bucket.lines, seed);
+  }
+
+  function renderGreeting() {
+    const el = $("#greeting");
+    const text = greetingFor(nowDate());
+    if (!state.lastGreeting) el.classList.add("reveal");
+    state.lastGreeting = text;
+    el.textContent = text;
+  }
+
+  function renderMain() {
+    const p = state.profile;
+    if (!p) return;
+    ensureToday(p, nowDate());
+
+    const now = nowDate();
+    $("#today-label").textContent = `${now.getMonth() + 1}月${now.getDate()}日 · ${WEEKDAYS[now.getDay()]}`;
+
+    renderGreeting();
+    renderScheduleLine();
+    renderTimer();
+    renderActions();
+
+    const done = p.today.status === "done";
+    $("#timer-block").hidden = done;
+    $("#schedule-line").hidden = done;
+    $("#done-block").hidden = !done;
+    $("#resume-btn").hidden = !done;
+    $("#main-stage").classList.toggle("done-mode", done);
+
+    if (done) renderDone();
+  }
+
+  function renderTimer() {
+    const p = state.profile;
+    if (!p) return;
+    const t = p.today;
+    $("#timer").textContent = fmtDuration(elapsedMs(p, nowDate()));
+    const labels = { idle: "尚未开始", working: "工作中", lunch: "午休中", done: "已下班" };
+    $("#status-text").textContent = labels[t.status] || "";
+    $("#status-dot").dataset.state = t.status;
+  }
+
+  function renderScheduleLine() {
+    const p = state.profile;
+    const s = p && p.schedule;
+    if (!s) { $("#schedule-line").textContent = ""; return; }
+    const every = s.breakEvery >= 60
+      ? `${(s.breakEvery / 60).toFixed(s.breakEvery % 60 ? 1 : 0)} 小时`
+      : `${s.breakEvery} 分钟`;
+    $("#schedule-line").textContent =
+      `${s.start} 上班 · ${s.end} 下班 · 午休 ${s.lunchStart}–${s.lunchEnd} · 每 ${every}提醒`;
+  }
+
+  function addAction(label, fn, cls) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn" + (cls ? " " + cls : "");
+    b.textContent = label;
+    b.addEventListener("click", fn);
+    $("#actions").appendChild(b);
+  }
+
+  function renderActions() {
+    const p = state.profile;
+    if (!p) return;
+    const t = p.today;
+    const wrap = $("#actions");
+    wrap.innerHTML = "";
+
+    if (t.status === "idle") {
+      addAction("开始工作", startWork);
+    } else if (t.status === "working") {
+      addAction("午休", goLunch, "ghost");
+      addAction("下班", endWork);
+    } else if (t.status === "lunch") {
+      addAction("结束午休", endLunch, "ghost");
+      addAction("下班", endWork);
+    }
+  }
+
+  /* ---------- 打卡动作 ---------- */
+
+  function startWork() {
+    const t = state.profile.today;
+    t.status = "working";
+    t.startedAt = Date.now();
+    t.lastBreakAt = Date.now();
+    persist();
+    cloudStatusChanged();
+    renderMain();
+    toast("开始计时。到点我会轻轻提醒你。", { duration: 4000 });
+  }
+
+  function goLunch() {
+    const t = state.profile.today;
+    const now = Date.now();
+    if (t.status === "working" && t.startedAt) {
+      t.workedMs += Math.max(0, now - t.startedAt);
+      t.startedAt = null;
+    }
+    t.status = "lunch";
+    t.lunchStartedAt = now;
+    t.lunchReminded = true;
+    persist();
+    cloudStatusChanged();
+    renderMain();
+    toast("去吃饭吧。", { duration: 3500 });
+  }
+
+  function endLunch() {
+    const t = state.profile.today;
+    const now = Date.now();
+    if (t.status === "lunch" && t.lunchStartedAt) {
+      t.lunchMs += Math.max(0, now - t.lunchStartedAt);
+      t.lunchStartedAt = null;
+    }
+    t.status = "working";
+    t.startedAt = now;
+    t.lastBreakAt = now;
+    t.lunchReminded = true;
+    persist();
+    cloudStatusChanged();
+    renderMain();
+  }
+
+  function endWork() {
+    const p = state.profile;
+    const t = p.today;
+    const now = Date.now();
+
+    if (t.status === "working" && t.startedAt) {
+      t.workedMs += Math.max(0, now - t.startedAt);
+      t.startedAt = null;
+    }
+    if (t.status === "lunch" && t.lunchStartedAt) {
+      t.lunchMs += Math.max(0, now - t.lunchStartedAt);
+      t.lunchStartedAt = null;
+    }
+
+    t.status = "done";
+    t.endedAt = now;
+    t.latePerson = lateInfo(t.date, now);
+    p.history[t.date] = t.workedMs;
+
+    persist();
+    cloudStatusChanged();
+    renderMain();
+    toast("今天到这儿。辛苦了。", { duration: 5000 });
+
+    if (state.cloud) resolveLateWorker(t);
+  }
+
+  function resumeWork() {
+    const t = state.profile.today;
+    t.status = "working";
+    t.startedAt = Date.now();
+    t.endedAt = null;
+    t.lastBreakAt = Date.now();
+    t.lunchReminded = true;
+    persist();
+    cloudStatusChanged();
+    renderMain();
+  }
+
+  /* ---------- 下班总结 / 糖 / 留言 ---------- */
+
+  function lateInfo(dateKeyStr, endedAt) {
+    const seed = hashString(dateKeyStr + ":late");
+    const handle = LATE_HANDLES[seed % LATE_HANDLES.length];
+    let lateMin = 21 * 60 + 30 + ((seed >>> 7) % 150);
+    const self = endedAt ? minutesOfDay(new Date(endedAt)) > lateMin : false;
+    if (self && endedAt) lateMin = minutesOfDay(new Date(endedAt));
+    return { handle, time: fmtMinutes(lateMin), self };
+  }
+
+  function renderDone() {
+    const p = state.profile;
+    const t = p.today;
+
+    $("#total-time").textContent = humanDuration(t.workedMs);
+    const end = t.endedAt ? fmtHM(new Date(t.endedAt)) : "--:--";
+    const lunch = t.lunchMs ? ` · 午休 ${Math.round(t.lunchMs / 60000)} 分钟` : "";
+    $("#total-sub").textContent = `${end} 下班${lunch}`;
+
+    const claim = $("#claim-btn");
+    const card = $("#candy-card");
+
+    if (t.candyClaimed) {
+      claim.hidden = true;
+      card.hidden = false;
+      renderCandy(false);
+      renderCandyTotal();
+      $("#note-block").hidden = false;
+      renderNote();
+    } else {
+      claim.hidden = false;
+      card.hidden = true;
+      $("#candy-total").hidden = true;
+      $("#note-block").hidden = true;
+    }
+  }
+
+  function renderCandy(animate) {
+    const p = state.profile;
+    const t = p.today;
+    const key = p.email + ":" + t.date;
+    const holder = $("#candy-art");
+
+    if (state.candyKey !== key) {
+      const seed = hashString(key + ":sugar");
+      const art = ARTS[seed % ARTS.length];
+      const sugar = SUGAR[(seed >>> 5) % SUGAR.length];
+      holder.innerHTML = art.svg;
+      $("#candy-text").textContent = sugar;
+      $("#candy-date").textContent = `${mdLabel(t.date)} · 今日份的糖`;
+      state.candyKey = key;
+    }
+
+    if (animate) drawArt(holder.querySelector("svg"), true);
+  }
+
+  function renderCandyTotal() {
+    const p = state.profile;
+    const header = $("#header-candy");
+    const el = $("#candy-total");
+    if (header) {
+      header.hidden = !(p && state.screen === "main");
+      if (p) header.textContent = `糖 ${state.candyTotal || 0}`;
+    }
+    if (!p || !el) return;
+    if (p.today.candyClaimed) {
+      el.hidden = false;
+      el.textContent = `这是你的第 ${state.candyTotal || 1} 颗糖`;
+    } else {
+      el.hidden = true;
+    }
+  }
+
+  function drawArt(svg, animate) {
+    if (!svg || !animate || state.reduceMotion) return;
+    $$("path, line, polygon, rect, circle", svg).forEach((el, i) => {
+      let len = 0;
+      try { len = el.getTotalLength(); } catch { len = 0; }
+      if (!len) return;
+      el.style.strokeDasharray = String(len);
+      el.style.strokeDashoffset = String(len);
+      el.getBoundingClientRect();
+      el.style.transition = `stroke-dashoffset 1.1s ${(0.12 + i * 0.14).toFixed(2)}s cubic-bezier(.22,.61,.36,1)`;
+      el.style.strokeDashoffset = "0";
+    });
+  }
+
+  function claimCandy() {
+    const p = state.profile;
+    if (!p || p.today.status !== "done") return;
+    p.today.candyClaimed = true;
+    state.candyTotal = (state.candyTotal || 0) + 1;
+    p.candyTotal = state.candyTotal;
+    persist();
+
+    $("#claim-btn").hidden = true;
+    $("#candy-card").hidden = false;
+    renderCandy(true);
+    renderCandyTotal();
+    $("#note-block").hidden = false;
+    renderNote();
+  }
+
+  function renderNote() {
+    const p = state.profile;
+    if (!p) return;
+    const t = p.today;
+    const block = $("#note-block");
+
+    if (!t.candyClaimed || t.status !== "done") { block.hidden = true; return; }
+    block.hidden = false;
+
+    const late = t.latePerson || lateInfo(t.date, t.endedAt);
+    t.latePerson = late;
+    renderLateLine(t);
+
+    const resolved = !!t.messageResolved;
+    const noteEl = $("#note");
+    if (!resolved) noteEl.value = t.message || "";
+    noteEl.hidden = resolved;
+    $("#note-block .actions").hidden = resolved;
+    $("#sent-line").hidden = !resolved;
+    if (resolved) $("#sent-line").textContent = t.sentText || "";
+  }
+
+  function renderLateLine(t) {
+    const late = t.latePerson;
+    if (!late) return;
+    const lateLine = $("#late-line");
+    if (late.self) {
+      lateLine.innerHTML = `今天最后关灯的人，<span class="late-em">是你</span>。`;
+      $("#gift-btn").textContent = "把糖留给自己";
+    } else {
+      lateLine.innerHTML = `今天最晚下班的人：<span class="late-em">${escapeHtml(late.time)} · ${escapeHtml(late.handle)}</span>`;
+      $("#gift-btn").textContent = "把糖送给他";
+    }
+  }
+
+  async function sendNote(kind) {
+    const p = state.profile;
+    if (!p || p.today.status !== "done") return;
+    const t = p.today;
+    const text = $("#note").value.trim();
+
+    if (kind === "text" && !text) {
+      toast("先写一句话吧。", { duration: 3000 });
+      return;
+    }
+
+    const late = t.latePerson || lateInfo(t.date, t.endedAt);
+    t.latePerson = late;
+
+    if (state.cloud) {
+      const ok = await sendCloudMessage(t, kind, text);
+      if (!ok) {
+        toast("留言没有送达，稍后再试。", { duration: 5000 });
+        return;
+      }
+    }
+
+    t.message = text;
+    t.messageResolved = true;
+
+    if (kind === "gift") {
+      t.candyGiven = true;
+      t.sentText = late.self ? "糖留给自己了。今天辛苦了。" : "糖和话，都送到了。";
+    } else {
+      t.sentText = late.self ? "写给自己的话，收好了。" : "话送到了。";
+    }
+
+    persist();
+    renderNote();
+    toast(t.sentText, { duration: 5000 });
+  }
+
+  function skipNote() {
+    const t = state.profile.today;
+    t.messageResolved = true;
+    t.sentText = "那就明天再说。";
+    persist();
+    renderNote();
+  }
+
+  /* ================= 提醒 ================= */
+
+  function checkReminders(now) {
+    const p = state.profile;
+    if (!p || !p.schedule) return;
+    const t = p.today;
+    if (t.status !== "working") return;
+    const nowMs = now.getTime();
+
+    const lunchStart = timeToday(p.schedule.lunchStart, now);
+    const lunchEnd = timeToday(p.schedule.lunchEnd, now);
+    if (!t.lunchReminded && nowMs >= lunchStart && nowMs < lunchEnd) {
+      t.lunchReminded = true;
+      persist();
+      toast("午休时间到了。去吃饭吧，工作先放一边。", { sound: true, duration: 7000 });
+    }
+
+    const every = Math.max(15, Number(p.schedule.breakEvery) || 120) * 60000;
+    const last = t.lastBreakAt || t.startedAt || nowMs;
+    if (nowMs - last >= every) {
+      t.lastBreakAt = nowMs;
+      persist();
+      toast(`坐了 ${Math.round(every / 60000)} 分钟了。起来走两步，喝口水。`, { sound: true, duration: 7000 });
+    }
+  }
+
+  /* ================= 菜单 / 记录 ================= */
+
+  /* ================= 排行榜 ================= */
+
+  function boardStart(period) {
+    const now = nowDate();
+    let d;
+    if (period === "month") d = new Date(now.getFullYear(), now.getMonth(), 1);
+    else if (period === "year") d = new Date(now.getFullYear(), 0, 1);
+    else d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return dayKey(d);
+  }
+
+  function shortDuration(ms) {
+    const mins = Math.round((ms || 0) / 60000);
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) return `${m}m`;
+    return `${h}h${m ? pad(m) : ""}`;
+  }
+
+  function updateBoardTabs() {
+    $$(".board-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.period === state.boardPeriod);
+    });
+  }
+
+  async function loadBoard(period) {
+    if (period && period !== state.boardPeriod) state.boardPeriod = period;
+    updateBoardTabs();
+
+    if (!state.cloud) {
+      state.boardRows = [];
+      renderBoard();
+      return;
+    }
+    if (!state.userId) return;
+
+    try {
+      const { data, error } = await sb.rpc("leaderboard", {
+        p_start: boardStart(state.boardPeriod)
+      });
+      if (error) throw error;
+      state.boardRows = Array.isArray(data) ? data : [];
+    } catch (e) {
+      console.warn("读取排行榜失败", e);
+      state.boardRows = [];
+    }
+    renderBoard();
+  }
+
+  function renderBoard() {
+    const list = $("#board-list");
+    const empty = $("#board-empty");
+    if (!list || !empty) return;
+
+    if (!state.cloud) {
+      list.innerHTML = "";
+      empty.hidden = false;
+      empty.textContent = "云端模式下显示全站排名。";
+      return;
+    }
+
+    if (!state.boardRows.length) {
+      list.innerHTML = "";
+      empty.hidden = false;
+      empty.textContent = "这个时间段还没有人开始记录。";
+      return;
+    }
+
+    empty.hidden = true;
+    list.innerHTML = state.boardRows.map((r) => {
+      const name = escapeHtml(r.username || r.handle || "匿名");
+      const self = r.user_id === state.userId ? " self" : "";
+      const total = Number(r.total_ms || 0);
+      return `<li class="board-row${self}" title="${escapeHtml(humanDuration(total))}">` +
+        `<span class="board-rank mono">${r.rank}</span>` +
+        `<span class="board-name">${name}</span>` +
+        `<span class="board-time mono">${shortDuration(total)}</span>` +
+        `</li>`;
+    }).join("");
+  }
+
+  async function openMenu() {
+    if (!state.profile) return;
+    if (state.cloud) await loadInbox();
+    renderMenu();
+    $("#menu").hidden = false;
+    if (state.cloud) {
+      await markInboxRead();
+      renderInbox();
+    }
+  }
+  function closeMenu() { $("#menu").hidden = true; }
+
+  function renderMenu() {
+    const p = state.profile;
+    const ms = elapsedMs(p, nowDate());
+    $("#menu-name").textContent = p.username
+      ? `${p.username}${p.location ? " · " + p.location : ""}`
+      : (p.email || "");
+    $("#menu-email").textContent = p.email;
+    $("#menu-mode").textContent = state.cloud ? "云端同步 · 已连接" : "本地模式 · 数据只在这台设备";
+    $("#menu-today").textContent = ms >= 60000 ? humanDuration(ms) : (ms > 0 ? "不到 1 分钟" : "还没有开始");
+    $("#menu-candy").textContent = `累计得到 ${state.candyTotal || 0} 颗糖`;
+    $("#inbox-section").hidden = !state.cloud;
+    renderInbox();
+    renderChart();
+  }
+
+  function renderInbox() {
+    const box = $("#inbox");
+    if (!box) return;
+    const count = $("#inbox-count");
+    if (count) count.textContent = state.unread ? `· ${state.unread} 条新` : "";
+    if (!state.cloud) { box.innerHTML = ""; return; }
+
+    if (!state.inbox.length) {
+      box.innerHTML = `<p class="inbox-empty">还没有人给你留言。</p>`;
+      return;
+    }
+
+    box.innerHTML = state.inbox.map((m) => {
+      const when = m.date ? mdLabel(m.date) : "";
+      const body = m.body ? escapeHtml(m.body) : (m.candy ? "（送了你一颗糖）" : "（没有留话）");
+      const marks = [when, m.candy ? "附带一颗糖" : "", m.read ? "" : "新"].filter(Boolean).join(" · ");
+      return `<div class="msg"><p class="msg-body">${body}</p><p class="msg-meta mono">${marks}</p></div>`;
+    }).join("");
+  }
+
+  function renderChart() {
+    const p = state.profile;
+    const now = nowDate();
+    const items = [];
+
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      const key = dayKey(d);
+      let ms = p.history[key] || 0;
+      if (key === p.today.date) ms = Math.max(ms, elapsedMs(p, now));
+      items.push({ d, key, ms });
+    }
+
+    const max = Math.max(60 * 60 * 1000, ...items.map((it) => it.ms));
+    $("#chart").innerHTML = items.map(({ d, key, ms }) => {
+      const h = Math.max(ms > 0 ? 5 : 2, Math.round((ms / max) * 100));
+      const label = "日一二三四五六"[d.getDay()];
+      const classes = ["bar-col", ms === 0 ? "empty" : "", key === p.today.date ? "today" : ""]
+        .filter(Boolean).join(" ");
+      const title = `${d.getMonth() + 1}月${d.getDate()}日 · ${ms ? humanDuration(ms) : "没有记录"}`;
+      return `<div class="${classes}" title="${title}">` +
+             `<div class="bar-wrap"><div class="bar" style="height:${h}%"></div></div>` +
+             `<span class="bar-label mono">${label}</span></div>`;
+    }).join("");
+  }
+
+  /* ================= 反馈 ================= */
+
+  function openFeedback() {
+    $("#feedback").hidden = false;
+    $("#feedback-text").value = "";
+    $("#feedback-text").focus();
+  }
+  function closeFeedback() { $("#feedback").hidden = true; }
+
+  async function submitFeedback() {
+    const text = $("#feedback-text").value.trim();
+    if (!text) { toast("写点什么再提交吧。", { duration: 3000 }); return; }
+
+    try {
+      const arr = JSON.parse(localStorage.getItem(LS_FEEDBACK) || "[]");
+      arr.push({ email: state.email || null, text, at: new Date().toISOString() });
+      localStorage.setItem(LS_FEEDBACK, JSON.stringify(arr));
+    } catch {}
+
+    if (state.cloud && state.userId) {
+      const { error } = await sb.from("feedback").insert({
+        user_id: state.userId,
+        email: state.email || null,
+        body: text
+      });
+      if (error) {
+        console.warn("反馈上传失败", error);
+        $("#feedback").hidden = true;
+        toast("反馈没上传成功，但已经记在本机了。", { duration: 5000 });
+        return;
+      }
+    }
+
+    $("#feedback").hidden = true;
+    toast("收到了，谢谢你说这些。", { duration: 5000 });
+  }
+
+  /* ================= 提示音 ================= */
+
+  let audioCtx = null;
+
+  function unlockAudio() {
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+    } catch {}
+  }
+
+  function chime() {
+    if (!state.profile || !state.profile.sound) return;
+    unlockAudio();
+    if (!audioCtx) return;
+    const t0 = audioCtx.currentTime;
+    [660, 880].forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      const at = t0 + i * 0.18;
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(0.045, at + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.9);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(at);
+      osc.stop(at + 1);
+    });
+  }
+
+  /* ================= Toast ================= */
+
+  function toast(message, opts = {}) {
+    const box = $("#toasts");
+    if (!box) return;
+    const el = document.createElement("div");
+    el.className = "toast";
+    el.textContent = message;
+    box.appendChild(el);
+    requestAnimationFrame(() => el.classList.add("in"));
+    setTimeout(() => {
+      el.classList.remove("in");
+      setTimeout(() => el.remove(), 350);
+    }, opts.duration || 5500);
+    if (opts.sound) chime();
+  }
+
+  /* ================= 在线人数（按作息曲线模拟） ================= */
+
+  const ONLINE_ANCHORS = [
+    [0, 620], [3, 470], [6, 1150], [8, 3400], [10, 7800],
+    [12, 4300], [14, 6500], [16, 7600], [18, 5400], [20, 3800],
+    [22, 2500], [24, 620]
+  ];
+
+  function onlineBase(hourFloat) {
+    for (let i = 0; i < ONLINE_ANCHORS.length - 1; i++) {
+      const [h0, v0] = ONLINE_ANCHORS[i];
+      const [h1, v1] = ONLINE_ANCHORS[i + 1];
+      if (hourFloat >= h0 && hourFloat <= h1) {
+        const t = (hourFloat - h0) / (h1 - h0);
+        const s = t * t * (3 - 2 * t);
+        return v0 + (v1 - v0) * s;
+      }
+    }
+    return ONLINE_ANCHORS[0][1];
+  }
+
+  function setOnlineText(n) {
+    const value = Math.max(0, Number(n) || 0);
+    const text = value.toLocaleString("en-US");
+    $$("[data-online]").forEach((el) => { el.textContent = text; });
+
+    const loginLine = $("#login-presence");
+    if (loginLine) {
+      loginLine.innerHTML = value > 0
+        ? `此刻，<span data-online>${text}</span> 个人正在工作——包括你这一盏。`
+        : "此刻还没有人开始工作——你可以是第一个。";
+    }
+  }
+
+  function renderOnline(now = nowDate()) {
+    const hourFloat = now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600;
+    const n = Math.round(onlineBase(hourFloat) * (1 + (Math.random() - 0.5) * 0.05));
+    setOnlineText(n);
+  }
+
+  /* ================= 背景的灯 ================= */
+
+  function initLights() {
+    const canvas = $("#lights");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let dots = [];
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const count = Math.max(26, Math.min(96, Math.round((w * h) / 26000)));
+      dots = Array.from({ length: count }, () => ({
+        x: Math.random() * w,
+        y: Math.random() * h,
+        r: Math.random() < 0.85 ? 1 : 1.6,
+        phase: Math.random() * Math.PI * 2,
+        speed: 0.00025 + Math.random() * 0.00055,
+        base: 0.05 + Math.random() * 0.1
+      }));
+    }
+
+    function draw(ts) {
+      const t = ts || 0;
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      for (const d of dots) {
+        const breathe = 0.5 + 0.5 * Math.sin(d.phase + t * d.speed);
+        const alpha = d.base + 0.055 * breathe;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${state.dotColor},${alpha.toFixed(3)})`;
+        ctx.fill();
+      }
+      if (!state.reduceMotion) requestAnimationFrame(draw);
+    }
+
+    resize();
+    draw(0);
+
+    let timer = 0;
+    window.addEventListener("resize", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        resize();
+        if (state.reduceMotion) draw(0);
+      }, 150);
+    });
+  }
+
+  /* ================= 时钟 / 昼夜 ================= */
+
+  function renderClock(now) {
+    $("#clock").textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  }
+
+  function applyTheme(now) {
+    const h = now.getHours();
+    const night = h < 7 || h >= 18;
+    document.documentElement.dataset.theme = night ? "night" : "day";
+
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", night ? "#0b0b0b" : "#f5f5f3");
+
+    state.dotColor = night ? "236,236,234" : "11,11,11";
+  }
+
+  /* ================= 主循环 ================= */
+
+  function tick() {
+    const now = nowDate();
+    renderClock(now);
+    applyTheme(now);
+
+    if (state.profile && ensureToday(state.profile, now)) {
+      persist();
+      if (state.screen === "main") renderMain();
+      toast("新的一天。把今天的节奏定一下吧。", { duration: 6000 });
+    }
+
+    if (state.screen === "main" && state.profile) {
+      renderTimer();
+      const text = greetingFor(now);
+      if (text !== state.lastGreeting) {
+        state.lastGreeting = text;
+        $("#greeting").textContent = text;
+      }
+      checkReminders(now);
+    }
+  }
+
+  /* ================= 演示模式（仅预览用） ================= */
+
+  function startDemo(mode) {
+    const email = "demo@one-light.app";
+    const profile = loadAccount(email);
+    profile.schedule = defaultSchedule();
+    profile.today = freshDay(dayKey(nowDate()));
+
+    const now = nowDate();
+    const t = profile.today;
+
+    if (mode === "work") {
+      t.status = "working";
+      t.startedAt = now.getTime() - (2 * 3600 + 37 * 60 + 12) * 1000;
+      t.lastBreakAt = now.getTime();
+    } else if (mode === "done" || mode === "candy") {
+      t.status = "done";
+      const end = new Date(now);
+      end.setHours(18, 42, 0, 0);
+      t.endedAt = end.getTime();
+      t.workedMs = (7 * 3600 + 42 * 60 + 8) * 1000;
+      t.lunchMs = 60 * 60 * 1000;
+      t.latePerson = lateInfo(t.date, t.endedAt);
+      profile.history[t.date] = t.workedMs;
+      if (mode === "candy") t.candyClaimed = true;
+    } else if (mode === "setup") {
+      profile.schedule = null;
+    }
+
+    profile.username = "晚间";
+    profile.location = "上海 · 漕河泾";
+    state.candyTotal = 8;
+
+    state.email = email;
+    state.profile = profile;
+    state.lastGreeting = "";
+    state.candyKey = null;
+
+    if (mode === "setup") { openSetup(false); return; }
+    showScreen("main");
+    renderMain();
+
+    // 预览模式：放几行示意数据，方便看排行榜效果（不会写入数据库）
+    if (state.cloud) {
+      const names = ["晚风", "阿树", "小林", "二十三楼", "泡面", "蓝", "周三", "麦子", "沉默的键盘", "一颗糖", "路灯", "慢半拍"];
+      state.boardRows = names.map((name, i) => ({
+        rank: i + 1,
+        user_id: "preview-" + i,
+        username: name,
+        handle: "",
+        total_ms: (9 - i * 0.55) * 3600 * 1000
+      }));
+      renderBoard();
+    }
+  }
+
+  /* ================= 绑定 ================= */
+
+  function bindUI() {
+    $("#login-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!state.pendingAuth) sendCode();
+      else verifyCode();
+    });
+    $("#resend-btn").addEventListener("click", sendCode);
+    $("#code").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); verifyCode(); }
+    });
+
+    $("#setup-form").addEventListener("submit", saveSetup);
+    $("#setup-cancel").addEventListener("click", () => {
+      showScreen("main");
+      renderMain();
+    });
+
+    $("#menu-btn").addEventListener("click", openMenu);
+    $("#menu-close").addEventListener("click", closeMenu);
+    $("#edit-schedule").addEventListener("click", () => {
+      closeMenu();
+      openSetup(true);
+    });
+    $("#menu-feedback").addEventListener("click", () => {
+      closeMenu();
+      openFeedback();
+    });
+    $("#logout-btn").addEventListener("click", logout);
+
+    $("#feedback-btn").addEventListener("click", openFeedback);
+    $("#feedback-close").addEventListener("click", closeFeedback);
+    $("#feedback-send").addEventListener("click", submitFeedback);
+
+    $("#claim-btn").addEventListener("click", claimCandy);
+    $("#gift-btn").addEventListener("click", () => sendNote("gift"));
+    $("#send-btn").addEventListener("click", () => sendNote("text"));
+    $("#skip-btn").addEventListener("click", skipNote);
+    $("#resume-btn").addEventListener("click", resumeWork);
+
+    $$(".board-tab").forEach((b) => {
+      b.addEventListener("click", () => loadBoard(b.dataset.period));
+    });
+
+    $("#pick-ok").addEventListener("click", confirmPicker);
+    $("#pick-cancel").addEventListener("click", closePicker);
+
+    ["pick-hour", "pick-minute"].forEach((id) => {
+      const col = document.getElementById(id);
+      if (!col) return;
+      col.addEventListener("scroll", () => {
+        markPick(col);
+        clearTimeout(col._snapTimer);
+        col._snapTimer = setTimeout(() => {
+          const i = pickIndex(col);
+          col.scrollTo({ top: i * PICK_ITEM_H, behavior: "smooth" });
+          markPick(col);
+        }, 220);
+      });
+    });
+
+    document.addEventListener("click", (e) => {
+      const btn = e.target.closest(".time-btn");
+      if (btn) { openPicker(btn.dataset.for); return; }
+      const item = e.target.closest(".pick-item");
+      if (item) {
+        const col = item.parentElement;
+        col.scrollTo({ top: Number(item.dataset.v) * PICK_ITEM_H, behavior: "smooth" });
+      }
+    });
+
+    ["menu", "feedback"].forEach((id) => {
+      const el = document.getElementById(id);
+      el.addEventListener("click", (e) => { if (e.target === el) el.hidden = true; });
+    });
+
+    document.getElementById("time-picker").addEventListener("click", (e) => {
+      if (e.target.id === "time-picker") closePicker();
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        $("#menu").hidden = true;
+        $("#feedback").hidden = true;
+        if (pickerTarget) closePicker();
+      }
+    });
+
+    document.addEventListener("click", unlockAudio, { once: true });
+  }
+
+  /* ================= 启动 ================= */
+
+  async function boot() {
+    bindUI();
+
+    const now = nowDate();
+    renderClock(now);
+    applyTheme(now);
+    if (state.cloud) fetchOnlineCloud();
+    else renderOnline(now);
+    initLights();
+
+    const demo = params.get("demo");
+
+    if (demo) {
+      startDemo(demo);
+    } else if (state.cloud) {
+      try {
+        const { data: { session } } = await sb.auth.getSession();
+        if (session) await enterAccount(session.user.email);
+        else { resetLogin(); showScreen("login"); }
+      } catch (e) {
+        console.warn("恢复登录失败", e);
+        resetLogin();
+        showScreen("login");
+      }
+    } else {
+      const session = getSession();
+      if (session) await enterAccount(session);
+      else { resetLogin(); showScreen("login"); }
+    }
+
+    setInterval(tick, 1000);
+    if (state.cloud) {
+      setInterval(fetchOnlineCloud, 15000);
+      setInterval(heartbeat, 30000);
+      setInterval(() => { if (state.screen === "main") loadBoard(); }, 60000);
+    } else {
+      setInterval(() => renderOnline(nowDate()), 4500);
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();
