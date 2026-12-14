@@ -151,7 +151,7 @@ $$;
 revoke all on function public.online_workers() from public;
 grant execute on function public.online_workers() to anon, authenticated;
 
--- 今天最晚下班的人（排除自己）
+-- 今天最晚下班的人（包含自己；前端自行和你的下班时间比较）
 create or replace function public.latest_worker(p_date date)
 returns table (user_id uuid, ended_at timestamptz, handle text)
 language sql
@@ -165,7 +165,6 @@ as $$
   left join public.profiles p on p.user_id = d.user_id
   where d.date = p_date
     and d.ended_at is not null
-    and d.user_id <> auth.uid()
   order by d.ended_at desc
   limit 1;
 $$;
@@ -173,6 +172,10 @@ revoke all on function public.latest_worker(date) from public, anon;
 grant execute on function public.latest_worker(date) to authenticated;
 
 -- 工作时长排行榜（日 / 月 / 年，按开始日期筛选）
+-- 规则：
+--   1. 只有「今天」正在进行中的记录才实时累加，历史遗留的未结束记录不再膨胀；
+--   2. 只统计有时长的用户（过滤掉登录但没开始的人）；
+--   3. 在作息里勾选了「在排行榜中隐藏我」的人不出现。
 create or replace function public.leaderboard(p_start date)
 returns table (
   rank      int,
@@ -192,6 +195,7 @@ as $$
              d.worked_ms +
              case
                when d.status = 'working' and d.started_at is not null
+                 and d.date = (now() at time zone 'Asia/Shanghai')::date
                  then greatest(0, least(16 * 3600 * 1000,
                    (extract(epoch from (now() - d.started_at)) * 1000)::bigint))
                else 0
@@ -200,16 +204,26 @@ as $$
     from public.days d
     where d.date >= p_start
     group by d.user_id
+  ),
+  visible as (
+    select a.user_id,
+           a.total_ms,
+           coalesce(p.username, p.handle, '匿名') as username,
+           p.handle,
+           p.location
+    from agg a
+    left join public.profiles p on p.user_id = a.user_id
+    where a.total_ms > 0
+      and coalesce(p.schedule->>'boardHidden', 'false') <> 'true'
   )
-  select row_number() over (order by a.total_ms desc)::int as rank,
-         a.user_id,
-         coalesce(p.username, p.handle, '匿名') as username,
-         p.handle,
-         p.location,
-         a.total_ms
-  from agg a
-  left join public.profiles p on p.user_id = a.user_id
-  order by a.total_ms desc
+  select row_number() over (order by v.total_ms desc)::int as rank,
+         v.user_id,
+         v.username,
+         v.handle,
+         v.location,
+         v.total_ms
+  from visible v
+  order by v.total_ms desc
   limit 100;
 $$;
 revoke all on function public.leaderboard(date) from public, anon;

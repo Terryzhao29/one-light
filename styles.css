@@ -972,3 +972,82 @@ html[data-still] *::after {
     transition-duration: .01ms !important;
   }
 }
+
+/* ---------- 新增：同步状态 / 留言红点 / 图表读数 / 历史记录 ---------- */
+
+.sync-note {
+  font-size: 10px;
+  letter-spacing: .14em;
+  color: var(--faint);
+  border-bottom: 1px dotted var(--faint);
+}
+
+.menu-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--fg);
+  vertical-align: middle;
+}
+
+.resend:disabled { opacity: .45; cursor: default; }
+
+.chart .bar-col {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.chart .bar-col:focus-visible { outline: 1px solid var(--fg); outline-offset: 4px; }
+.chart .bar-col.selected .bar { opacity: 1; }
+.chart .bar-col .bar { display: block; }
+.chart-readout {
+  margin: 10px 0 0;
+  min-height: 1.2em;
+  font-size: 9px;
+  letter-spacing: .12em;
+  color: var(--muted);
+}
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: min(46vh, 360px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.history-row {
+  border-left: 1px solid var(--line);
+  padding-left: 12px;
+}
+.history-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.history-date {
+  font-family: var(--serif);
+  font-size: .9rem;
+  letter-spacing: .04em;
+  color: var(--fg);
+}
+.history-time {
+  font-size: 11px;
+  letter-spacing: .06em;
+  color: var(--fg);
+}
+.history-meta {
+  margin: 5px 0 0;
+  font-size: 9px;
+  letter-spacing: .1em;
+  color: var(--faint);
+}

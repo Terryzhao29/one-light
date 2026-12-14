@@ -147,10 +147,14 @@
   const CONFIG = window.ONE_LIGHT_CONFIG || {};
   const forceLocal = params.has("local"); // 调试用：?local=1 强制本地模式
   let sb = null;
+  let stateRef = null;
   if (!forceLocal && CONFIG.supabaseUrl && CONFIG.supabaseAnonKey && window.supabase) {
     try {
       sb = window.supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseAnonKey, {
         auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
+      });
+      sb.auth.onAuthStateChange((_event, session) => {
+        if (session && session.access_token && stateRef) stateRef.accessToken = session.access_token;
       });
     } catch (e) {
       console.warn("Supabase 初始化失败，退回本地模式。", e);
@@ -175,8 +179,16 @@
     unread: 0,
     candyTotal: 0,
     boardPeriod: "day",
-    boardRows: []
+    boardRows: [],
+    syncFailed: false,
+    syncToastShown: false,
+    accessToken: null,
+    historyRows: [],
+    lateRetryTimer: 0,
+    lateRetryCount: 0,
+    inboxInitialized: false
   };
+  stateRef = state;
 
   /* ================= 小工具 ================= */
 
@@ -273,11 +285,82 @@
   /* ================= 云端读写 ================= */
 
   let cloudSaveTimer = 0;
+  let cloudRetryTimer = 0;
 
   function queueCloudSave() {
     if (!state.cloud || !state.userId) return;
     clearTimeout(cloudSaveTimer);
-    cloudSaveTimer = setTimeout(cloudSave, 500);
+    cloudSaveTimer = setTimeout(cloudSave, 300);
+  }
+
+  function setSyncState(failed) {
+    state.syncFailed = failed;
+    const el = $("#sync-note");
+    if (el) el.hidden = !failed;
+  }
+
+  function scheduleCloudRetry() {
+    if (!state.cloud || !state.userId || cloudRetryTimer) return;
+    cloudRetryTimer = setTimeout(() => {
+      cloudRetryTimer = 0;
+      if (state.cloud && state.userId) cloudSave();
+    }, 5000);
+  }
+
+  // 直接用一个「已结束/已下班」的记录行写入云端（跨天收尾、修复旧数据用）
+  async function upsertCloudDay(row, tokenOverride) {
+    if (!state.cloud || !state.userId) return false;
+    try {
+      if (tokenOverride) {
+        const res = await fetch(`${CONFIG.supabaseUrl}/rest/v1/days?on_conflict=user_id,date`, {
+          method: "POST",
+          keepalive: true,
+          headers: {
+            apikey: CONFIG.supabaseAnonKey,
+            Authorization: `Bearer ${tokenOverride}`,
+            "Content-Type": "application/json",
+            Prefer: "resolution=merge-duplicates,return=minimal"
+          },
+          body: JSON.stringify(row)
+        });
+        return res.ok;
+      }
+      const { error } = await sb.from("days").upsert(row, { onConflict: "user_id,date" });
+      if (error) throw error;
+      return true;
+    } catch (e) {
+      console.warn("云端记录保存失败", e);
+      return false;
+    }
+  }
+
+  // 页面关闭/切到后台时，尽量把最后一次状态写入云端
+  function flushCloudSave() {
+    if (!state.cloud || !state.userId || !state.profile) return;
+    clearTimeout(cloudSaveTimer);
+    const token = state.accessToken;
+    if (!token) return;
+    const p = state.profile;
+    const headers = {
+      apikey: CONFIG.supabaseAnonKey,
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Prefer: "resolution=merge-duplicates,return=minimal"
+    };
+    try {
+      fetch(`${CONFIG.supabaseUrl}/rest/v1/profiles?on_conflict=user_id`, {
+        method: "POST", keepalive: true, headers,
+        body: JSON.stringify({
+          user_id: state.userId, email: p.email, handle: p.handle || null,
+          username: p.username || null, location: p.location || null,
+          schedule: p.schedule, sound: !!p.sound
+        })
+      });
+      fetch(`${CONFIG.supabaseUrl}/rest/v1/days?on_conflict=user_id,date`, {
+        method: "POST", keepalive: true, headers,
+        body: JSON.stringify(dayToRow(p.today))
+      });
+    } catch (e) { /* 尽力而为 */ }
   }
 
   function dayToRow(t) {
@@ -333,7 +416,9 @@
     if (!state.cloud || !state.userId || !state.profile) return;
     const p = state.profile;
     try {
-      await sb.from("profiles").upsert({
+      const { data: { session } } = await sb.auth.getSession();
+      if (session) state.accessToken = session.access_token;
+      const { error: profErr } = await sb.from("profiles").upsert({
         user_id: state.userId,
         email: p.email,
         handle: p.handle || null,
@@ -342,17 +427,57 @@
         schedule: p.schedule,
         sound: !!p.sound
       }, { onConflict: "user_id" });
+      if (profErr) throw profErr;
 
-      await sb.from("days").upsert(dayToRow(p.today), { onConflict: "user_id,date" });
+      const { error: dayErr } = await sb.from("days").upsert(dayToRow(p.today), { onConflict: "user_id,date" });
+      if (dayErr) throw dayErr;
+
+      setSyncState(false);
+      state.syncToastShown = false;
     } catch (e) {
       console.warn("云端保存失败", e);
+      setSyncState(true);
+      if (!state.syncToastShown) {
+        state.syncToastShown = true;
+        toast("网络不太稳定，记录还没同步上，正在重试…", { duration: 5000 });
+      }
+      scheduleCloudRetry();
     }
+  }
+
+  // 修复历史遗留的「working / lunch 未结束」记录：
+  // 把这些记录在当天 24:00 收尾，避免排行榜每天凭空多算 16 小时。
+  function finalizeStaleDay(r) {
+    const t = rowToDay(r);
+    const dayStart = new Date(`${r.date}T00:00:00`).getTime();
+    const nextMidnight = dayStart + 24 * 3600 * 1000;
+    let changed = false;
+    if (t.status === "working" && t.startedAt) {
+      const end = Math.min(nextMidnight, t.startedAt + 16 * 3600 * 1000);
+      t.workedMs = Math.min(16 * 3600 * 1000, (t.workedMs || 0) + Math.max(0, end - t.startedAt));
+      t.startedAt = null;
+      changed = true;
+    }
+    if (t.status === "lunch" && t.lunchStartedAt) {
+      t.lunchMs = (t.lunchMs || 0) + Math.max(0, nextMidnight - t.lunchStartedAt);
+      t.lunchStartedAt = null;
+      changed = true;
+    }
+    if (t.status === "working" || t.status === "lunch") {
+      t.status = "done";
+      t.endedAt = nextMidnight;
+      changed = true;
+    }
+    return { day: t, changed };
   }
 
   async function loadCloudProfile(email, userId) {
     const { data: prof, error } = await sb.from("profiles")
       .select("*").eq("user_id", userId).maybeSingle();
-    if (error) console.warn("读取账户失败", error);
+    if (error) {
+      console.warn("读取账户失败", error);
+      throw error;
+    }
 
     const profile = createProfile(email);
     profile.handle = (prof && prof.handle) || pick(LATE_HANDLES, hashString(userId));
@@ -378,13 +503,37 @@
     since.setDate(since.getDate() - 29);
     const { data: rows, error: daysError } = await sb.from("days")
       .select("*").gte("date", dayKey(since)).order("date", { ascending: true });
-    if (daysError) console.warn("读取记录失败", daysError);
+    if (daysError) {
+      console.warn("读取记录失败", daysError);
+      throw daysError;
+    }
 
     const today = dayKey(nowDate());
     profile.history = {};
+    state.historyRows = [];
     for (const r of rows || []) {
-      profile.history[r.date] = Number(r.worked_ms || 0);
-      if (r.date === today) profile.today = rowToDay(r);
+      let day;
+      if (r.date < today && (r.status === "working" || r.status === "lunch")) {
+        const fixed = finalizeStaleDay(r);
+        day = fixed.day;
+        if (fixed.changed) {
+          // 回写修复后的数据；失败也不阻塞登录
+          upsertCloudDay(dayToRow(day)).catch(() => {});
+        }
+      } else {
+        day = rowToDay(r);
+      }
+      profile.history[r.date] = Number(day.workedMs || 0);
+      state.historyRows.push({
+        date: r.date,
+        status: day.status,
+        workedMs: day.workedMs || 0,
+        startedAt: day.startedAt,
+        endedAt: day.endedAt,
+        lunchMs: day.lunchMs || 0,
+        candyClaimed: !!day.candyClaimed
+      });
+      if (r.date === today) profile.today = day;
     }
 
     return profile;
@@ -398,6 +547,23 @@
     if (error) { console.warn("读取留言失败", error); return; }
     state.inbox = data || [];
     state.unread = state.inbox.filter((m) => !m.read).length;
+    updateMenuDot();
+  }
+
+  function updateMenuDot() {
+    const dot = $("#menu-dot");
+    if (dot) dot.hidden = !(state.cloud && state.unread > 0);
+  }
+
+  async function pollInbox() {
+    if (!state.cloud || !state.userId) return;
+    const prevIds = new Set(state.inbox.map((m) => m.id));
+    await loadInbox();
+    const fresh = state.inbox.filter((m) => !prevIds.has(m.id));
+    if (fresh.length && state.inboxInitialized && state.screen === "main") {
+      toast("有人给你留了新的留言，在右上角菜单里看。", { duration: 6000 });
+    }
+    state.inboxInitialized = true;
   }
 
   async function loadCandyTotal() {
@@ -463,19 +629,37 @@
     loadBoard();
   }
 
-  async function resolveLateWorker(t) {
+  function clearLateRetry() {
+    clearTimeout(state.lateRetryTimer);
+    state.lateRetryTimer = 0;
+  }
+
+  async function resolveLateWorker(t, opts = {}) {
     if (!state.cloud || !state.userId) return;
+    clearLateRetry();
+    if (!opts.manual) state.lateRetryCount = 0;
+    t.lateError = false;
+    t.lateLoading = true;
+    if (state.profile && state.profile.today === t && t.status === "done" && state.screen === "main") {
+      renderDone();
+    }
     try {
       const { data, error } = await sb.rpc("latest_worker", { p_date: t.date });
       if (error) throw error;
+      const mine = Number(t.endedAt || 0);
+      let other = null;
       if (Array.isArray(data) && data.length) {
         const row = data[0];
-        t.latePerson = {
-          userId: row.user_id,
-          handle: row.handle || "一个还在加班的人",
-          time: fmtHM(new Date(row.ended_at)),
-          self: false
-        };
+        const theirs = Date.parse(row.ended_at) || 0;
+        // 兼容新旧两个版本的函数：旧版不返回自己，新版会返回自己
+        if (row.user_id === state.userId) {
+          other = null;
+        } else if (theirs > mine) {
+          other = { userId: row.user_id, handle: row.handle || "一个还在加班的人", time: fmtHM(new Date(row.ended_at)), self: false };
+        }
+      }
+      if (other) {
+        t.latePerson = other;
       } else {
         t.latePerson = {
           userId: state.userId,
@@ -484,18 +668,33 @@
           self: true
         };
       }
+      t.lateLoading = false;
+      t.lateError = false;
+      state.lateRetryCount = 0;
+      persist();
     } catch (e) {
       console.warn("获取最晚下班的人失败", e);
-      t.latePerson = lateInfo(t.date, t.endedAt);
+      t.lateLoading = false;
+      t.lateError = true;
+      t.latePerson = null;
+      if (state.lateRetryCount < 3) {
+        state.lateRetryCount += 1;
+        state.lateRetryTimer = setTimeout(() => {
+          if (state.profile && state.profile.today === t && t.status === "done") {
+            resolveLateWorker(t);
+          }
+        }, 3000 * state.lateRetryCount);
+      }
     }
-    persist();
     if (state.profile && state.profile.today === t && t.status === "done" && state.screen === "main") {
-      renderLateLine(t);
+      renderDone();
     }
   }
 
   async function sendCloudMessage(t, kind, text) {
     if (!state.cloud || !state.userId) return true;
+    // 留给自己：不发云端消息，避免自己出现在自己的收件箱
+    if (t.latePerson && t.latePerson.self) return true;
     if (!t.latePerson || !t.latePerson.userId) return false;
     const { error } = await sb.from("messages").insert({
       from_user: state.userId,
@@ -565,10 +764,34 @@
 
     if (p.today) {
       const t = p.today;
-      let ms = t.workedMs || 0;
-      if (t.status === "working" && t.startedAt) {
-        ms += Math.max(0, Math.min(now.getTime() - t.startedAt, 16 * 3600 * 1000));
+      const newDayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const wasActive = t.status === "working" || t.status === "lunch";
+      if (wasActive) {
+        // 跨过零点还没点下班：把前一天在零点自动收尾，并写回云端
+        let ms = t.workedMs || 0;
+        if (t.status === "working" && t.startedAt) {
+          ms = Math.min(16 * 3600 * 1000, ms + Math.max(0, Math.min(newDayStart - t.startedAt, 16 * 3600 * 1000)));
+          t.startedAt = null;
+        }
+        if (t.status === "lunch" && t.lunchStartedAt) {
+          t.lunchMs = (t.lunchMs || 0) + Math.max(0, newDayStart - t.lunchStartedAt);
+          t.lunchStartedAt = null;
+        }
+        t.workedMs = ms;
+        t.status = "done";
+        t.endedAt = newDayStart;
+        t.latePerson = state.cloud ? null : lateInfo(t.date, newDayStart);
+        const idx = state.historyRows.findIndex((r) => r.date === t.date);
+        if (idx >= 0) {
+          state.historyRows[idx].workedMs = ms;
+          state.historyRows[idx].status = "done";
+          state.historyRows[idx].endedAt = newDayStart;
+        } else {
+          state.historyRows.push({ date: t.date, status: "done", workedMs: ms, startedAt: null, endedAt: newDayStart, lunchMs: t.lunchMs || 0, candyClaimed: !!t.candyClaimed });
+        }
+        if (state.cloud && state.userId) upsertCloudDay(dayToRow(t)).catch(() => {});
       }
+      const ms = t.workedMs || 0;
       if (ms > 0) p.history[t.date] = Math.max(p.history[t.date] || 0, ms);
       const keys = Object.keys(p.history).sort();
       while (keys.length > 30) delete p.history[keys.shift()];
@@ -586,6 +809,7 @@
     document.body.dataset.view = name;
     const menuBtn = $("#menu-btn");
     menuBtn.hidden = !(name === "main" && !!state.email);
+    updateMenuDot();
     renderCandyTotal();
   }
 
@@ -595,6 +819,29 @@
     const el = $("#login-error");
     el.textContent = msg;
     el.hidden = false;
+  }
+
+  let resendTimer = 0;
+
+  function stopResendCooldown() {
+    clearInterval(resendTimer);
+    resendTimer = 0;
+    const b = $("#resend-btn");
+    if (b) { b.disabled = false; b.textContent = "重新发送"; }
+  }
+
+  function startResendCooldown(sec = 60) {
+    const b = $("#resend-btn");
+    if (!b) return;
+    clearInterval(resendTimer);
+    let left = sec;
+    b.disabled = true;
+    b.textContent = `重新发送 (${left}s)`;
+    resendTimer = setInterval(() => {
+      left -= 1;
+      if (left <= 0) stopResendCooldown();
+      else b.textContent = `重新发送 (${left}s)`;
+    }, 1000);
   }
 
   function authErrorText(e) {
@@ -629,6 +876,7 @@
         $("#login-hint").textContent = `验证码已经发到 ${email}，10 分钟内有效。没收到的话，看看垃圾邮件。`;
         $("#login-btn").textContent = "验证并进入";
         $("#resend-btn").hidden = false;
+        startResendCooldown(60);
         $("#code").focus();
       } catch (e) {
         showLoginError(authErrorText(e));
@@ -723,13 +971,17 @@
           return;
         }
         state.userId = session.user.id;
+        state.accessToken = session.access_token || null;
         profile = await loadCloudProfile(email || session.user.email, state.userId);
         await loadInbox();
+        state.inboxInitialized = true;
       } catch (e) {
-        console.warn("云端登录失败，退回本地模式", e);
-        toast("云端连接失败，先用本地模式。", { duration: 5000 });
-        state.cloud = false;
-        profile = loadAccount(email);
+        console.warn("云端登录失败", e);
+        // 不要把网络抖动当成「退回本地模式」：保留会话，提示用户重试
+        state.userId = null;
+        state.profile = null;
+        showCloudRetry(email || (state.pendingAuth && state.pendingAuth.email) || "", "连接云端失败了，请检查网络后再试一次。");
+        return;
       }
     } else {
       profile = loadAccount(email);
@@ -741,6 +993,9 @@
     state.profile = profile;
     state.lastGreeting = "";
     state.candyKey = null;
+    state.pendingAuth = null;
+    stopResendCooldown();
+    setSyncState(false);
 
     persist();
     await loadCandyTotal();
@@ -750,6 +1005,11 @@
       renderMain();
     } else {
       openSetup(false);
+    }
+
+    // 云端模式下如果今天的「最晚下班的人」还没确认（比如上次没等结果就关了页面），补查一次
+    if (state.cloud && profile.today.status === "done" && (!profile.today.latePerson || !profile.today.latePerson.userId)) {
+      resolveLateWorker(profile.today);
     }
 
     loadBoard();
@@ -773,6 +1033,22 @@
     $("#login-hint").hidden = true;
     $("#login-error").hidden = true;
     $("#login-btn").textContent = "发送验证码";
+    $("#login-btn").disabled = false;
+    $("#resend-btn").hidden = true;
+    stopResendCooldown();
+    state.pendingAuth = null;
+  }
+
+  function showCloudRetry(email, msg) {
+    resetLogin();
+    state.pendingAuth = { retry: true, email, cloud: true };
+    showScreen("login");
+    if (email) {
+      $("#email").value = email;
+      $("#email").readOnly = true;
+    }
+    showLoginError(msg);
+    $("#login-btn").textContent = "重试进入";
     $("#resend-btn").hidden = true;
   }
 
@@ -800,9 +1076,18 @@
     state.candyKey = null;
     state.inbox = [];
     state.unread = 0;
+    state.inboxInitialized = false;
+    state.historyRows = [];
+    state.lateRetryCount = 0;
+    clearLateRetry();
+    clearTimeout(cloudRetryTimer);
+    cloudRetryTimer = 0;
+    setSyncState(false);
+    updateMenuDot();
 
     closeMenu();
     closeFeedback();
+    closeHistory();
     resetLogin();
     showScreen("login");
     if (state.cloud) fetchOnlineCloud();
@@ -823,6 +1108,8 @@
     setTimeField("sch-lunch-end", s.lunchEnd);
     $("#sch-break").value = String(s.breakEvery || 120);
     $("#sch-sound").checked = !!p.sound;
+    $("#sch-notify").checked = !!s.notify;
+    $("#sch-board-hidden").checked = !!s.boardHidden;
 
     $("#setup-error").hidden = true;
     $("#setup-cancel").hidden = !fromMenu;
@@ -840,25 +1127,37 @@
     const le = $("#sch-lunch-end").value;
 
     if (!start || !end) { showSetupError("上下班时间都要填。"); return; }
-    if (start >= end) { showSetupError("下班时间要晚于上班时间。"); return; }
+    if (start >= end) { showSetupError("下班时间要晚于上班时间（暂不支持跨夜班）。"); return; }
     if (ls && le && ls >= le) { showSetupError("午休结束要晚于午休开始。"); return; }
 
     p.username = $("#sch-username").value.trim() || (p.email || "").split("@")[0] || "匿名";
     p.location = $("#sch-location").value.trim();
+
+    const wantNotify = $("#sch-notify").checked;
+    if (wantNotify && "Notification" in window && Notification.permission === "default") {
+      // 必须在用户点击保存的手势里申请权限
+      try { Notification.requestPermission(); } catch {}
+    }
 
     p.schedule = {
       start,
       end,
       lunchStart: ls || "12:00",
       lunchEnd: le || "13:00",
-      breakEvery: Number($("#sch-break").value) || 120
+      breakEvery: Number($("#sch-break").value) || 120,
+      notify: wantNotify,
+      boardHidden: $("#sch-board-hidden").checked
     };
     p.sound = $("#sch-sound").checked;
     persist();
 
     showScreen("main");
     renderMain();
-    toast("作息存好了。", { duration: 3500 });
+    if (wantNotify && "Notification" in window && Notification.permission === "denied") {
+      toast("作息存好了。不过浏览器禁止了通知，可以在地址栏左侧重新允许。", { duration: 6000 });
+    } else {
+      toast("作息存好了。", { duration: 3500 });
+    }
   }
 
   function showSetupError(msg) {
@@ -956,7 +1255,7 @@
     const t = p.today;
     let ms = t.workedMs || 0;
     if (t.status === "working" && t.startedAt) {
-      ms += Math.max(0, now.getTime() - t.startedAt);
+      ms += Math.max(0, Math.min(now.getTime() - t.startedAt, 16 * 3600 * 1000));
     }
     return ms;
   }
@@ -1108,7 +1407,7 @@
     const now = Date.now();
 
     if (t.status === "working" && t.startedAt) {
-      t.workedMs += Math.max(0, now - t.startedAt);
+      t.workedMs = Math.min(16 * 3600 * 1000, t.workedMs + Math.max(0, Math.min(now - t.startedAt, 16 * 3600 * 1000)));
       t.startedAt = null;
     }
     if (t.status === "lunch" && t.lunchStartedAt) {
@@ -1118,8 +1417,16 @@
 
     t.status = "done";
     t.endedAt = now;
-    t.latePerson = lateInfo(t.date, now);
+    // 云端模式：真实的最晚下班者要等服务器返回，先不要写一个模拟的人进去
+    t.latePerson = state.cloud ? null : lateInfo(t.date, now);
+    t.lateError = false;
+    t.lateLoading = state.cloud;
+    t.lateResolved = false;
     p.history[t.date] = t.workedMs;
+
+    const idx = state.historyRows.findIndex((r) => r.date === t.date);
+    const row = { date: t.date, status: "done", workedMs: t.workedMs, startedAt: null, endedAt: now, lunchMs: t.lunchMs || 0, candyClaimed: !!t.candyClaimed };
+    if (idx >= 0) state.historyRows[idx] = row; else state.historyRows.push(row);
 
     persist();
     cloudStatusChanged();
@@ -1254,23 +1561,45 @@
     if (!t.candyClaimed || t.status !== "done") { block.hidden = true; return; }
     block.hidden = false;
 
-    const late = t.latePerson || lateInfo(t.date, t.endedAt);
-    t.latePerson = late;
-    renderLateLine(t);
+    const waiting = state.cloud && (!t.latePerson || !t.latePerson.userId);
+    if (!waiting) {
+      const late = t.latePerson || lateInfo(t.date, t.endedAt);
+      t.latePerson = late;
+    }
+    renderLateLine(t, waiting);
+
+    const noteEl = $("#note");
+    const actionsEl = $("#note-block .actions");
+    if (waiting) {
+      noteEl.hidden = false;
+      noteEl.disabled = true;
+      actionsEl.hidden = true;
+      $("#sent-line").hidden = true;
+      return;
+    }
+    noteEl.disabled = false;
 
     const resolved = !!t.messageResolved;
-    const noteEl = $("#note");
     if (!resolved) noteEl.value = t.message || "";
     noteEl.hidden = resolved;
-    $("#note-block .actions").hidden = resolved;
+    actionsEl.hidden = resolved;
     $("#sent-line").hidden = !resolved;
     if (resolved) $("#sent-line").textContent = t.sentText || "";
   }
 
-  function renderLateLine(t) {
+  function renderLateLine(t, waiting) {
+    const lateLine = $("#late-line");
+    if (!lateLine) return;
+    if (waiting) {
+      if (t.lateError) {
+        lateLine.innerHTML = `今天最晚下班的人暂时没查到，<button id="late-retry" class="link mono" type="button">点这里重试</button>`;
+      } else {
+        lateLine.textContent = "正在找今天最晚下班的人…";
+      }
+      return;
+    }
     const late = t.latePerson;
     if (!late) return;
-    const lateLine = $("#late-line");
     if (late.self) {
       lateLine.innerHTML = `今天最后关灯的人，<span class="late-em">是你</span>。`;
       $("#gift-btn").textContent = "把糖留给自己";
@@ -1291,6 +1620,10 @@
       return;
     }
 
+    if (state.cloud && (!t.latePerson || !t.latePerson.userId)) {
+      toast(t.lateError ? "还没确认今天最晚下班的人，请点上面的「重试」。" : "还在确认今天最晚下班的人，稍等一下再发。", { duration: 4000 });
+      return;
+    }
     const late = t.latePerson || lateInfo(t.date, t.endedAt);
     t.latePerson = late;
 
@@ -1327,6 +1660,11 @@
 
   /* ================= 提醒 ================= */
 
+  function endRemindedKey() {
+    const p = state.profile;
+    return p ? `one-light:endReminded:${p.email}:${p.today.date}` : "";
+  }
+
   function checkReminders(now) {
     const p = state.profile;
     if (!p || !p.schedule) return;
@@ -1339,7 +1677,7 @@
     if (!t.lunchReminded && nowMs >= lunchStart && nowMs < lunchEnd) {
       t.lunchReminded = true;
       persist();
-      toast("午休时间到了。去吃饭吧，工作先放一边。", { sound: true, duration: 7000 });
+      notify("午休时间到了。去吃饭吧，工作先放一边。", { sound: true, duration: 7000 });
     }
 
     const every = Math.max(15, Number(p.schedule.breakEvery) || 120) * 60000;
@@ -1347,7 +1685,21 @@
     if (nowMs - last >= every) {
       t.lastBreakAt = nowMs;
       persist();
-      toast(`坐了 ${Math.round(every / 60000)} 分钟了。起来走两步，喝口水。`, { sound: true, duration: 7000 });
+      notify(`坐了 ${Math.round(every / 60000)} 分钟了。起来走两步，喝口水。`, { sound: true, duration: 7000 });
+    }
+
+    // 到了设定的下班时间提醒一次（只针对在下班时间之前就已经开始工作的情况）
+    const endMs = timeToday(p.schedule.end, now);
+    if (nowMs >= endMs) {
+      let fired = false;
+      const key = endRemindedKey();
+      try { fired = localStorage.getItem(key) === "1"; } catch { fired = true; }
+      if (!fired) {
+        try { localStorage.setItem(key, "1"); } catch {}
+        if (t.startedAt && t.startedAt < endMs) {
+          notify("下班时间到了。今天可以先到这里。", { sound: true, duration: 8000 });
+        }
+      }
     }
   }
 
@@ -1414,7 +1766,11 @@
       return;
     }
 
-    if (!state.boardRows.length) {
+    let rows = state.boardRows.filter((r) => Number(r.total_ms || 0) > 0);
+    const sched = state.profile && state.profile.schedule;
+    if (sched && sched.boardHidden) rows = rows.filter((r) => r.user_id !== state.userId);
+
+    if (!rows.length) {
       list.innerHTML = "";
       empty.hidden = false;
       empty.textContent = "这个时间段还没有人开始记录。";
@@ -1422,12 +1778,12 @@
     }
 
     empty.hidden = true;
-    list.innerHTML = state.boardRows.map((r) => {
+    list.innerHTML = rows.map((r, i) => {
       const name = escapeHtml(r.username || r.handle || "匿名");
       const self = r.user_id === state.userId ? " self" : "";
       const total = Number(r.total_ms || 0);
       return `<li class="board-row${self}" title="${escapeHtml(humanDuration(total))}">` +
-        `<span class="board-rank mono">${r.rank}</span>` +
+        `<span class="board-rank mono">${i + 1}</span>` +
         `<span class="board-name">${name}</span>` +
         `<span class="board-time mono">${shortDuration(total)}</span>` +
         `</li>`;
@@ -1441,6 +1797,7 @@
     $("#menu").hidden = false;
     if (state.cloud) {
       await markInboxRead();
+      updateMenuDot();
       renderInbox();
     }
   }
@@ -1495,16 +1852,108 @@
     }
 
     const max = Math.max(60 * 60 * 1000, ...items.map((it) => it.ms));
-    $("#chart").innerHTML = items.map(({ d, key, ms }) => {
+    const todayItem = items[items.length - 1];
+    const readout = $("#chart-readout");
+    if (readout) {
+      readout.textContent = todayItem.ms
+        ? `今天 · ${humanDuration(todayItem.ms)}`
+        : "今天 · 还没有记录（点柱子看每天时长）";
+    }
+    $("#chart").innerHTML = items.map(({ d, key, ms }, i) => {
       const h = Math.max(ms > 0 ? 5 : 2, Math.round((ms / max) * 100));
       const label = "日一二三四五六"[d.getDay()];
       const classes = ["bar-col", ms === 0 ? "empty" : "", key === p.today.date ? "today" : ""]
         .filter(Boolean).join(" ");
       const title = `${d.getMonth() + 1}月${d.getDate()}日 · ${ms ? humanDuration(ms) : "没有记录"}`;
-      return `<div class="${classes}" title="${title}">` +
-             `<div class="bar-wrap"><div class="bar" style="height:${h}%"></div></div>` +
-             `<span class="bar-label mono">${label}</span></div>`;
+      return `<button type="button" class="${classes}" data-title="${title}" aria-label="${title}"${i === items.length - 1 ? ' aria-current="date"' : ""}>` +
+             `<span class="bar-wrap"><span class="bar" style="height:${h}%"></span></span>` +
+             `<span class="bar-label mono">${label}</span></button>`;
     }).join("");
+  }
+
+  /* ================= 历史记录 / 导出 ================= */
+
+  function historyListForDisplay() {
+    const p = state.profile;
+    if (!p) return [];
+    if (state.cloud) {
+      const rows = state.historyRows.slice();
+      const now = nowDate();
+      const todayRow = {
+        date: p.today.date,
+        status: p.today.status,
+        workedMs: elapsedMs(p, now),
+        startedAt: p.today.startedAt,
+        endedAt: p.today.endedAt,
+        lunchMs: p.today.lunchMs || 0,
+        candyClaimed: !!p.today.candyClaimed
+      };
+      const idx = rows.findIndex((r) => r.date === p.today.date);
+      if (idx >= 0) rows[idx] = todayRow; else rows.push(todayRow);
+      return rows
+        .filter((r) => r.workedMs > 0 || r.status === "working" || r.status === "lunch")
+        .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    }
+    return Object.keys(p.history)
+      .sort().reverse()
+      .map((date) => ({ date, workedMs: p.history[date], status: "done", startedAt: null, endedAt: null, lunchMs: 0, candyClaimed: false }))
+      .filter((r) => r.workedMs > 0);
+  }
+
+  function openHistory() {
+    closeMenu();
+    renderHistory();
+    $("#history").hidden = false;
+  }
+  function closeHistory() { $("#history").hidden = true; }
+
+  function renderHistory() {
+    const box = $("#history-list");
+    if (!box) return;
+    const rows = historyListForDisplay();
+    if (!rows.length) {
+      box.innerHTML = `<p class="inbox-empty">还没有工时记录。</p>`;
+      return;
+    }
+    box.innerHTML = rows.map((r) => {
+      const parts = String(r.date).split("-");
+      const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+      const dateLabel = `${Number(parts[1])}月${Number(parts[2])}日 · ${WEEKDAYS[d.getDay()]}`;
+      const meta = [];
+      if (r.status === "working") meta.push("工作中");
+      else if (r.status === "lunch") meta.push("午休中");
+      if (r.startedAt) meta.push(`${fmtHM(new Date(r.startedAt))} 开始`);
+      if (r.endedAt) meta.push(`${fmtHM(new Date(r.endedAt))} 下班`);
+      if (r.lunchMs) meta.push(`午休 ${Math.round(r.lunchMs / 60000)} 分钟`);
+      if (r.candyClaimed) meta.push("已领糖");
+      if (!meta.length) meta.push("本地记录");
+      return `<div class="history-row">` +
+        `<div class="history-head"><span class="history-date">${dateLabel}</span>` +
+        `<span class="history-time mono">${humanDuration(r.workedMs || 0)}</span></div>` +
+        `<p class="history-meta mono">${escapeHtml(meta.join(" · "))}</p></div>`;
+    }).join("");
+  }
+
+  function exportHistoryCsv() {
+    const rows = historyListForDisplay().slice().reverse();
+    if (!rows.length) { toast("还没有可以导出的记录。", { duration: 3000 }); return; }
+    const lines = ["日期,工作时长(分钟),开始时间,下班时间,午休(分钟),是否领糖"];
+    for (const r of rows) {
+      const mins = Math.round((r.workedMs || 0) / 60000);
+      const st = r.startedAt ? fmtHM(new Date(r.startedAt)) : "";
+      const en = r.endedAt ? fmtHM(new Date(r.endedAt)) : "";
+      const lunch = Math.round((r.lunchMs || 0) / 60000);
+      lines.push([r.date, mins, st, en, lunch, r.candyClaimed ? "是" : "否"].join(","));
+    }
+    const blob = new Blob(["﻿" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `一盏灯-工时记录-${dayKey(nowDate())}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   /* ================= 反馈 ================= */
@@ -1590,6 +2039,20 @@
       setTimeout(() => el.remove(), 350);
     }, opts.duration || 5500);
     if (opts.sound) chime();
+  }
+
+  function notify(message, opts = {}) {
+    const p = state.profile;
+    const want = !!(p && p.schedule && p.schedule.notify);
+    if (want && "Notification" in window && Notification.permission === "granted" && document.hidden) {
+      try {
+        const n = new Notification("一盏灯", { body: message, icon: "./icon-192.png", tag: "one-light-reminder" });
+        n.onclick = () => { try { window.focus(); n.close(); } catch {} };
+        if (opts.sound) chime();
+        return;
+      } catch {}
+    }
+    toast(message, opts);
   }
 
   /* ================= 在线人数（按作息曲线模拟） ================= */
@@ -1790,8 +2253,21 @@
   /* ================= 绑定 ================= */
 
   function bindUI() {
-    $("#login-form").addEventListener("submit", (e) => {
+    $("#login-form").addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (state.pendingAuth && state.pendingAuth.retry) {
+        const btn = $("#login-btn");
+        btn.disabled = true;
+        btn.textContent = "连接中…";
+        $("#login-error").hidden = true;
+        const email = state.pendingAuth.email;
+        await enterAccount(email);
+        if (!state.profile) {
+          btn.disabled = false;
+          btn.textContent = "重试进入";
+        }
+        return;
+      }
       if (!state.pendingAuth) sendCode();
       else verifyCode();
     });
@@ -1808,6 +2284,21 @@
 
     $("#menu-btn").addEventListener("click", openMenu);
     $("#menu-close").addEventListener("click", closeMenu);
+    $("#open-history").addEventListener("click", openHistory);
+    $("#history-close").addEventListener("click", closeHistory);
+    $("#history-export").addEventListener("click", exportHistoryCsv);
+    $("#chart").addEventListener("click", (e) => {
+      const col = e.target.closest(".bar-col");
+      if (!col) return;
+      $$(".bar-col", $("#chart")).forEach((b) => b.classList.toggle("selected", b === col));
+      const readout = $("#chart-readout");
+      if (readout) readout.textContent = col.dataset.title || "";
+    });
+    $("#late-line").addEventListener("click", (e) => {
+      if (!e.target.closest("#late-retry")) return;
+      const t = state.profile && state.profile.today;
+      if (t && t.status === "done") resolveLateWorker(t, { manual: true });
+    });
     $("#edit-schedule").addEventListener("click", () => {
       closeMenu();
       openSetup(true);
@@ -1859,7 +2350,7 @@
       }
     });
 
-    ["menu", "feedback"].forEach((id) => {
+    ["menu", "feedback", "history"].forEach((id) => {
       const el = document.getElementById(id);
       el.addEventListener("click", (e) => { if (e.target === el) el.hidden = true; });
     });
@@ -1872,6 +2363,7 @@
       if (e.key === "Escape") {
         $("#menu").hidden = true;
         $("#feedback").hidden = true;
+        $("#history").hidden = true;
         if (pickerTarget) closePicker();
       }
     });
@@ -1916,8 +2408,31 @@
       setInterval(fetchOnlineCloud, 15000);
       setInterval(heartbeat, 30000);
       setInterval(() => { if (state.screen === "main") loadBoard(); }, 60000);
+      setInterval(() => { if (state.screen === "main") pollInbox(); }, 45000);
+      // 切回页面时刷新留言和排行榜
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          if (state.screen === "main") { pollInbox(); loadBoard(); fetchOnlineCloud(); }
+          if (state.cloud && state.userId && state.syncFailed) cloudSave();
+        } else {
+          flushCloudSave();
+        }
+      });
+      window.addEventListener("pagehide", flushCloudSave);
+      window.addEventListener("online", () => {
+        if (state.cloud && state.userId) {
+          if (state.syncFailed) cloudSave();
+          fetchOnlineCloud();
+          if (state.screen === "main") loadBoard();
+        }
+      });
     } else {
       setInterval(() => renderOnline(nowDate()), 4500);
+    }
+
+    // 注册 Service Worker（PWA：可安装、离线时兜底）
+    if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+      navigator.serviceWorker.register("./sw.js").catch((e) => console.warn("Service Worker 注册失败", e));
     }
   }
 

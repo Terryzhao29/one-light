@@ -5,7 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f5f5f3">
   <meta name="description" content="一盏灯 —— 给还在屏幕前的你。记录你的作息，提醒你休息，下班后领一颗糖。">
+  <meta property="og:title" content="一盏灯 · 给还在屏幕前的你">
+  <meta property="og:description" content="记录你的作息，提醒你休息，下班后领一颗糖。">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://terryzhao29.github.io/one-light/">
+  <meta property="og:image" content="https://terryzhao29.github.io/one-light/icon-512.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="一盏灯">
   <title>一盏灯</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="manifest" href="manifest.json">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body data-view="login">
@@ -16,7 +26,8 @@
     <span id="clock" class="mono">--:--</span>
     <div class="top-right">
       <span id="header-candy" class="header-candy mono" hidden></span>
-      <button id="menu-btn" class="link mono" type="button" hidden>菜单</button>
+      <span id="sync-note" class="sync-note mono" hidden>未同步</span>
+      <button id="menu-btn" class="link mono" type="button" hidden>菜单<span id="menu-dot" class="menu-dot" aria-label="有新留言" hidden></span></button>
     </div>
   </header>
 
@@ -47,7 +58,7 @@
           <button id="resend-btn" class="link mono resend" type="button" hidden>重新发送</button>
         </form>
 
-        <p class="login-note">登录只为了记住你的作息。不需要真实姓名。</p>
+        <p class="login-note">登录只为了记住你的作息。不需要真实姓名。<br>数据只用于记录你的作息；排行榜只显示你填的用户名和工作地点，可在「修改作息」里隐藏自己。</p>
       </div>
     </section>
 
@@ -101,6 +112,14 @@
             <label class="field">
               <span class="label mono">提示音</span>
               <span class="toggle"><input id="sch-sound" type="checkbox"><span class="track"></span></span>
+            </label>
+            <label class="field">
+              <span class="label mono">系统通知（后台也提醒）</span>
+              <span class="toggle"><input id="sch-notify" type="checkbox"><span class="track"></span></span>
+            </label>
+            <label class="field">
+              <span class="label mono">在排行榜中隐藏我</span>
+              <span class="toggle"><input id="sch-board-hidden" type="checkbox"><span class="track"></span></span>
             </label>
           </div>
 
@@ -201,7 +220,8 @@
 
       <div class="sheet-divider"></div>
       <p class="label mono">最近 7 天</p>
-      <div id="chart" class="chart" aria-hidden="true"></div>
+      <div id="chart" class="chart" role="group" aria-label="最近 7 天工时"></div>
+      <p id="chart-readout" class="chart-readout mono" aria-live="polite"></p>
 
       <div id="inbox-section">
         <div class="sheet-divider"></div>
@@ -210,6 +230,7 @@
       </div>
 
       <div class="sheet-actions">
+        <button id="open-history" class="link mono" type="button">历史记录</button>
         <button id="edit-schedule" class="link mono" type="button">修改作息</button>
         <button id="menu-feedback" class="link mono" type="button">意见与反馈</button>
         <button id="logout-btn" class="link mono" type="button">退出登录</button>
@@ -227,6 +248,19 @@
       <div class="sheet-actions">
         <button id="feedback-send" class="btn" type="button">提交</button>
         <button id="feedback-close" class="link mono" type="button">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 历史记录 -->
+  <div id="history" class="overlay" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="历史记录">
+      <p class="sheet-kicker mono">历史记录</p>
+      <p class="feedback-sub">最近 30 天的每日工时（点「导出」可存成 CSV 表格）。</p>
+      <div id="history-list" class="history-list"></div>
+      <div class="sheet-actions">
+        <button id="history-export" class="btn" type="button">导出 CSV</button>
+        <button id="history-close" class="link mono" type="button">关闭</button>
       </div>
     </div>
   </div>
