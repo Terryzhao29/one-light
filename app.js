@@ -187,7 +187,9 @@
     lateRetryTimer: 0,
     lateRetryCount: 0,
     inboxInitialized: false,
-    lastActiveAt: Date.now()
+    lastActiveAt: Date.now(),
+    shareUrl: null,
+    shareFilename: ""
   };
   stateRef = state;
 
@@ -1102,6 +1104,7 @@
         state.pendingAuth = null;
         $("#email").readOnly = false;
         await enterAccount(pending.email);
+        if (state.profile) trackEvent("login");
       } catch (e) {
         showLoginError(authErrorText(e));
       } finally {
@@ -1260,11 +1263,13 @@
     cloudRetryTimer = 0;
     setSyncState(false);
     updateMenuDot();
+    if (state.shareUrl) { try { URL.revokeObjectURL(state.shareUrl); } catch {} state.shareUrl = null; }
 
     closeMenu();
     closeFeedback();
     closeHistory();
     closePrivacy();
+    closeShare();
     resetLogin();
     showScreen("login");
     if (state.cloud) fetchOnlineCloud();
@@ -1499,6 +1504,8 @@
     $("#schedule-line").hidden = done;
     $("#done-block").hidden = !done;
     $("#resume-btn").hidden = !done;
+    const shareBtn = $("#share-btn");
+    if (shareBtn) shareBtn.hidden = !done;
     $("#main-stage").classList.toggle("done-mode", done);
 
     if (done) renderDone();
@@ -1568,6 +1575,7 @@
     persist();
     cloudStatusChanged();
     syncPushReminders();
+    if (!resumed) trackEvent("start_work");
     renderMain();
     toast(resumed ? "继续计时。" : "开始计时。到点我会轻轻提醒你。", { duration: 4000 });
   }
@@ -1725,6 +1733,15 @@
     }
   }
 
+  function candyFor(p) {
+    const t = p.today;
+    const seed = hashString(p.email + ":" + t.date + ":sugar");
+    return {
+      art: ARTS[seed % ARTS.length],
+      sugar: SUGAR[(seed >>> 5) % SUGAR.length]
+    };
+  }
+
   function renderCandy(animate) {
     const p = state.profile;
     const t = p.today;
@@ -1732,11 +1749,9 @@
     const holder = $("#candy-art");
 
     if (state.candyKey !== key) {
-      const seed = hashString(key + ":sugar");
-      const art = ARTS[seed % ARTS.length];
-      const sugar = SUGAR[(seed >>> 5) % SUGAR.length];
-      holder.innerHTML = art.svg;
-      $("#candy-text").textContent = sugar;
+      const candy = candyFor(p);
+      holder.innerHTML = candy.art.svg;
+      $("#candy-text").textContent = candy.sugar;
       $("#candy-date").textContent = `${mdLabel(t.date)} · 今日份的糖`;
       state.candyKey = key;
     }
@@ -1782,6 +1797,7 @@
     state.candyTotal = (state.candyTotal || 0) + 1;
     p.candyTotal = state.candyTotal;
     persist();
+    trackEvent("claim_candy");
 
     $("#claim-btn").hidden = true;
     $("#candy-card").hidden = false;
@@ -1789,6 +1805,215 @@
     renderCandyTotal();
     $("#note-block").hidden = false;
     renderNote();
+  }
+
+  /* ---------- 今日总结分享卡片 ---------- */
+
+  function siteAddress() {
+    return `${location.host}${location.pathname}`.replace(/\/index\.html$/, "/");
+  }
+
+  function buildShareText(p) {
+    const t = p.today;
+    const end = t.endedAt ? fmtHM(new Date(t.endedAt)) : "";
+    const dur = humanDuration(t.workedMs || 0);
+    const lead = t.candyClaimed ? `今日份的糖：${candyFor(p).sugar}` : greetingFor(nowDate());
+    return `今天工作了 ${dur}${end ? "，" + end + " 下班" : ""}。\n${lead}\n—— 一盏灯 ${location.origin}${location.pathname}`;
+  }
+
+  function svgArtToImage(svgHtml, color, size) {
+    return new Promise((resolve, reject) => {
+      const svg = svgHtml.replace(
+        "<svg ",
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" fill="none" stroke="${color}" stroke-width="0.85" stroke-linecap="round" stroke-linejoin="round" `
+      );
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    });
+  }
+
+  function wrapCanvasText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
+    const lines = [];
+    let line = "";
+    for (const ch of String(text)) {
+      if (ch === "\n") { lines.push(line); line = ""; continue; }
+      if (ctx.measureText(line + ch).width > maxWidth && line) {
+        lines.push(line);
+        line = ch;
+      } else {
+        line += ch;
+      }
+    }
+    if (line) lines.push(line);
+    let shown = lines;
+    if (maxLines && shown.length > maxLines) {
+      shown = shown.slice(0, maxLines);
+      shown[maxLines - 1] = shown[maxLines - 1].slice(0, -1) + "…";
+    }
+    shown.forEach((ln, i) => ctx.fillText(ln, x, y + i * lineHeight));
+    return y + shown.length * lineHeight;
+  }
+
+  async function makeShareCard(p) {
+    const t = p.today;
+    const W = 1080, H = 1440;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    const css = getComputedStyle(document.documentElement);
+    const bg = css.getPropertyValue("--bg").trim() || "#f5f5f3";
+    const fg = css.getPropertyValue("--fg").trim() || "#0b0b0b";
+    const muted = css.getPropertyValue("--muted").trim() || "#6b6b6b";
+    const faint = css.getPropertyValue("--faint").trim() || "#a3a3a3";
+    const lineCol = css.getPropertyValue("--line").trim() || "#d9d9d5";
+    const mono = '"SF Mono", Menlo, Consolas, monospace';
+    const sans = '-apple-system, "PingFang SC", "Microsoft YaHei", Arial, sans-serif';
+    const serif = '"Songti SC", "Noto Serif SC", "SimSun", Georgia, serif';
+
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = lineCol;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(48, 48, W - 96, H - 96);
+
+    ctx.textBaseline = "alphabetic";
+    ctx.textAlign = "left";
+    ctx.fillStyle = muted;
+    ctx.font = `26px ${mono}`;
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "8px";
+    ctx.fillText("一盏灯", 110, 158);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = faint;
+    ctx.font = `24px ${mono}`;
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "4px";
+    const stamp = `${mdLabel(t.date)} · ${t.candyClaimed ? "今日份的糖" : "下班了"}`;
+    ctx.fillText(stamp, W - 110, 158);
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+
+    const candy = candyFor(p);
+    const art = t.candyClaimed ? candy.art : ARTS[hashString(t.date + ":share") % ARTS.length];
+    try {
+      const img = await svgArtToImage(art.svg, fg, 420);
+      ctx.drawImage(img, W / 2 - 180, 250, 360, 360);
+    } catch (e) { /* 图案加载失败时不画图案 */ }
+
+    const lead = t.candyClaimed ? candy.sugar : greetingFor(nowDate());
+    ctx.fillStyle = fg;
+    ctx.textAlign = "center";
+    ctx.font = `54px ${serif}`;
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "4px";
+    wrapCanvasText(ctx, lead, W / 2, 770, 820, 86, 3);
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+
+    const end = t.endedAt ? fmtHM(new Date(t.endedAt)) : "";
+    const stats = `今天工作了 ${humanDuration(t.workedMs || 0)}${end ? " · " + end + " 下班" : ""}`;
+    ctx.fillStyle = muted;
+    ctx.font = `30px ${sans}`;
+    ctx.fillText(stats, W / 2, 1085);
+
+    ctx.fillStyle = faint;
+    ctx.font = `24px ${mono}`;
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "3px";
+    const sub = t.candyClaimed
+      ? `累计得到 ${state.candyTotal || 1} 颗糖`
+      : "给还在屏幕前的你";
+    ctx.fillText(sub, W / 2, 1140);
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+
+    ctx.strokeStyle = lineCol;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(180, 1215);
+    ctx.lineTo(W - 180, 1215);
+    ctx.stroke();
+
+    ctx.fillStyle = muted;
+    ctx.font = `26px ${mono}`;
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "2px";
+    ctx.fillText(siteAddress(), W / 2, 1280);
+    ctx.fillStyle = faint;
+    ctx.font = `24px ${sans}`;
+    ctx.fillText("给还在屏幕前的你。", W / 2, 1335);
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png");
+    });
+    return {
+      blob,
+      text: buildShareText(p),
+      filename: `一盏灯-${mdLabel(t.date)}${t.candyClaimed ? "-今日份的糖" : "-下班总结"}.png`
+    };
+  }
+
+  function closeShare() {
+    $("#share").hidden = true;
+  }
+
+  async function openShare() {
+    const p = state.profile;
+    if (!p) return;
+    const btn = $("#share-btn");
+    if (btn) btn.disabled = true;
+    try {
+      if (document.fonts && document.fonts.ready) {
+        try { await document.fonts.ready; } catch {}
+      }
+      const { blob, text, filename } = await makeShareCard(p);
+      if (state.shareUrl) URL.revokeObjectURL(state.shareUrl);
+      state.shareUrl = URL.createObjectURL(blob);
+      state.shareFilename = filename;
+      $("#share-img").src = state.shareUrl;
+      $("#share-text").value = text;
+      $("#share").hidden = false;
+      trackEvent("share_card");
+    } catch (e) {
+      console.warn("生成分享图失败", e);
+      toast("生成分享图失败了，稍后再试。", { duration: 4000 });
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch { return false; }
+  }
+
+  async function copyShareText() {
+    const text = $("#share-text").value;
+    const ok = await copyText(text);
+    toast(ok ? "文案复制好了，去粘贴分享吧。" : "复制失败了，可以手动选中上面的文字。", { duration: 3500 });
+  }
+
+  function downloadShareImage() {
+    if (!state.shareUrl) return;
+    const a = document.createElement("a");
+    a.href = state.shareUrl;
+    a.download = state.shareFilename || "一盏灯-今日分享.png";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast("如果没自动保存，请长按图片保存。", { duration: 3500 });
   }
 
   function renderNote() {
@@ -2487,6 +2712,44 @@
     }
   }
 
+  /* ================= 匿名访问统计 ================= */
+
+  function trackEvent(kind) {
+    if (!CONFIG.supabaseUrl || !CONFIG.supabaseAnonKey) return;
+    if (forceLocal || params.has("demo") || location.hostname === "localhost" || location.hostname === "127.0.0.1") return;
+    try {
+      let sid = "";
+      try {
+        sid = localStorage.getItem("one-light:sid") || "";
+        if (!sid) {
+          sid = Math.random().toString(36).slice(2) + Date.now().toString(36);
+          localStorage.setItem("one-light:sid", sid);
+        }
+      } catch {}
+      let ref = "";
+      try { ref = document.referrer ? new URL(document.referrer).hostname : ""; } catch {}
+      const body = {
+        kind,
+        path: location.pathname.slice(0, 200),
+        referrer_host: ref.slice(0, 200),
+        device: window.matchMedia("(max-width: 720px)").matches ? "mobile" : "desktop",
+        client_id: sid.slice(0, 64),
+        user_id: state.userId || null
+      };
+      fetch(`${CONFIG.supabaseUrl}/rest/v1/analytics_events`, {
+        method: "POST",
+        keepalive: true,
+        headers: {
+          apikey: CONFIG.supabaseAnonKey,
+          Authorization: `Bearer ${CONFIG.supabaseAnonKey}`,
+          "Content-Type": "application/json",
+          Prefer: "return=minimal"
+        },
+        body: JSON.stringify(body)
+      }).catch(() => {});
+    } catch {}
+  }
+
   /* ================= 演示模式（仅预览用） ================= */
 
   function startDemo(mode) {
@@ -2583,6 +2846,10 @@
     $("#open-privacy").addEventListener("click", openPrivacy);
     $("#privacy-close").addEventListener("click", closePrivacy);
     $("#delete-data").addEventListener("click", deleteMyData);
+    $("#share-btn").addEventListener("click", openShare);
+    $("#share-close").addEventListener("click", closeShare);
+    $("#share-download").addEventListener("click", downloadShareImage);
+    $("#share-copy").addEventListener("click", copyShareText);
     $("#chart").addEventListener("click", (e) => {
       const col = e.target.closest(".bar-col");
       if (!col) return;
@@ -2646,7 +2913,7 @@
       }
     });
 
-    ["menu", "feedback", "history", "privacy"].forEach((id) => {
+    ["menu", "feedback", "history", "privacy", "share"].forEach((id) => {
       const el = document.getElementById(id);
       el.addEventListener("click", (e) => { if (e.target === el) el.hidden = true; });
     });
@@ -2661,6 +2928,7 @@
         $("#feedback").hidden = true;
         $("#history").hidden = true;
         $("#privacy").hidden = true;
+        $("#share").hidden = true;
         if (pickerTarget) closePicker();
       }
     });
@@ -2687,6 +2955,7 @@
     initLights();
 
     const demo = params.get("demo");
+    if (!demo) trackEvent("visit");
 
     if (demo) {
       startDemo(demo);

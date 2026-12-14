@@ -1063,3 +1063,49 @@ html[data-still] *::after {
 .privacy-body ul { margin: 0 0 12px; padding-left: 1.2em; }
 .privacy-body li { margin: 0 0 6px; }
 .privacy-body strong { color: var(--fg); font-weight: 500; }
+
+/* ---------- 分享今日总结 ---------- */
+.done-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 22px;
+  align-items: center;
+}
+.done-links .resume { margin-top: 14px; }
+#share-btn:disabled { opacity: .45; cursor: default; }
+
+.share-sheet {
+  width: min(24rem, 100%);
+}
+.share-preview {
+  margin: 0 0 12px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  line-height: 0;
+}
+.share-preview img {
+  display: block;
+  width: 100%;
+  height: auto;
+  -webkit-touch-callout: default;
+  user-select: none;
+}
+.share-tip {
+  margin: 0 0 12px;
+  font-size: 9px;
+  letter-spacing: .12em;
+  color: var(--faint);
+}
+.share-text {
+  width: 100%;
+  resize: none;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: .78rem;
+  line-height: 1.8;
+  padding: 10px 12px;
+  outline: none;
+}
+.share-text:focus { border-color: var(--fg); }

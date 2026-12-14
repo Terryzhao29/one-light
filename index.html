@@ -4,15 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f5f5f3">
-  <meta name="description" content="一盏灯 —— 给还在屏幕前的你。记录你的作息，提醒你休息，下班后领一颗糖。">
+  <meta name="description" content="一盏灯 —— 给还在屏幕前的你。上班陪伴与工时记录网页：到点提醒休息和下班、支持夜班计时、下班领一颗糖、给最晚下班的人留言。">
+  <meta name="keywords" content="一盏灯,打工人,加班,下班倒计时,上班计时,休息提醒,工时记录,职场陪伴,治愈系网页">
+  <link rel="canonical" href="https://terryzhao29.github.io/one-light/">
   <meta property="og:title" content="一盏灯 · 给还在屏幕前的你">
   <meta property="og:description" content="记录你的作息，提醒你休息，下班后领一颗糖。">
   <meta property="og:type" content="website">
+  <meta property="og:site_name" content="一盏灯">
+  <meta property="og:locale" content="zh_CN">
   <meta property="og:url" content="https://terryzhao29.github.io/one-light/">
   <meta property="og:image" content="https://terryzhao29.github.io/one-light/icon-512.png">
+  <meta name="twitter:card" content="summary">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="一盏灯">
-  <title>一盏灯</title>
+  <title>一盏灯 · 给还在屏幕前的你</title>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "一盏灯",
+    "url": "https://terryzhao29.github.io/one-light/",
+    "description": "给还在屏幕前的你。上班陪伴与工时记录网页：到点提醒休息和下班、支持夜班计时、下班领一颗糖、给最晚下班的人留言。",
+    "applicationCategory": "LifestyleApplication",
+    "operatingSystem": "Any",
+    "browserRequirements": "Requires JavaScript",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" }
+  }
+  </script>
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="manifest" href="manifest.json">
@@ -163,7 +181,10 @@
             <span class="label mono">今天工作了</span>
             <p class="total" id="total-time">0 分钟</p>
             <p class="total-sub mono" id="total-sub"></p>
-            <button id="resume-btn" class="link mono resume" type="button" hidden>继续工作</button>
+            <div class="done-links">
+              <button id="resume-btn" class="link mono resume" type="button" hidden>继续工作</button>
+              <button id="share-btn" class="link mono resume" type="button" hidden>生成分享图</button>
+            </div>
           </div>
 
           <div class="block" id="candy-block">
@@ -271,8 +292,24 @@
     </div>
   </div>
 
-  <!-- 隐私说明 -->
-  <div id="privacy" class="overlay" hidden>
+  <!-- 分享今日总结 -->
+  <div id="share" class="overlay" hidden>
+    <div class="sheet share-sheet" role="dialog" aria-modal="true" aria-label="分享今日总结">
+      <p class="sheet-kicker mono">分享今日</p>
+      <div class="share-preview">
+        <img id="share-img" alt="今日分享卡片">
+      </div>
+      <p class="share-tip mono">手机上长按图片保存；电脑上点「保存图片」。</p>
+      <textarea id="share-text" class="share-text" rows="3" readonly></textarea>
+      <div class="sheet-actions">
+        <button id="share-download" class="btn" type="button">保存图片</button>
+        <button id="share-copy" class="btn ghost" type="button">复制文案</button>
+        <button id="share-close" class="link mono" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 隐私说明 -->  <div id="privacy" class="overlay" hidden>
     <div class="sheet" role="dialog" aria-modal="true" aria-label="隐私说明">
       <p class="sheet-kicker mono">隐私说明</p>
       <div class="privacy-body">
@@ -284,7 +321,7 @@
           <li><strong>留言与糖</strong>：只有收件人和你自己能看到。</li>
           <li><strong>意见与反馈</strong>：用于改进产品。</li>
         </ul>
-        <p>数据存放在 Supabase（云端模式）或只存在你这台设备的浏览器里（本地模式）。排行榜只展示时长和公开昵称，不会展示邮箱。</p>
+        <p>数据存放在 Supabase（云端模式）或只存在你这台设备的浏览器里（本地模式）。排行榜只展示时长和公开昵称，不会展示邮箱。我们还会记录匿名的访问统计（事件类型、来源域名、设备类型），不记录 IP，也不用于识别个人。</p>
         <p>想清空数据：菜单 →「删除我的数据」。会删除你的工时、留言、糖果、反馈等全部数据；邮箱账号本身仍保留，下次登录会重新开始。</p>
       </div>
       <div class="sheet-actions">

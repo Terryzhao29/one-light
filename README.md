@@ -31,7 +31,10 @@
 - 留言 10 分钟最多 10 条、反馈 1 小时最多 5 条（服务端限流）
 - 未读留言在「菜单」按钮上有小圆点，每 45 秒自动检查一次
 - 最近 7 天柱状图可点击查看每天具体时长
+- 下班后可点「生成分享图」：生成 1080×1440 的今日总结/糖卡片图片（手机长按保存、电脑一键保存），并可复制分享文案
 - 支持「添加到主屏幕」（PWA，`manifest.json` + `sw.js`），断网时可打开最近缓存的页面
+- 匿名访问统计：`analytics_events` 表记录 visit / login / start_work / claim_candy / share_card（不记 IP），只允许写入，在 Supabase SQL Editor 里查询
+- SEO：`robots.txt`、`sitemap.xml`、canonical、结构化数据（JSON-LD）
 
 配色随时间切换：**7:00–18:00 白底黑字，18:00–次日 7:00 黑底白字**。
 
@@ -166,3 +169,20 @@ Supabase 控制台 → **Authentication → Email Templates → Magic Link**，
    - 之后每次开始工作/午休/继续工作，网页会把当天剩余的提醒时间写入 `push_reminders`。
    - 页面开着时由页面本地提醒；页面关掉或手机锁屏超过 2 分钟，由 Edge Function 推送。
    - iPhone 需要 iOS 16.4+，并先「添加到主屏幕」后从主屏幕图标打开。
+
+## 访问统计怎么查
+
+在 Supabase → SQL Editor 里运行（菜单 → 隐私说明里也写了统计范围说明）：
+
+```sql
+-- 每天各类事件数
+select date_trunc('day', created_at)::date as day, kind, count(*)
+from public.analytics_events group by 1, 2 order by 1 desc, 2;
+
+-- 访问来源
+select coalesce(nullif(referrer_host, ''), '直接访问') as src, count(*)
+from public.analytics_events where kind = 'visit' group by 1 order by 2 desc;
+
+-- 设备分布（手机 / 电脑）
+select device, count(*) from public.analytics_events where kind = 'visit' group by 1;
+```
