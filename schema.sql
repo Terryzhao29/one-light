@@ -356,3 +356,8 @@ create policy "push_subscriptions_own" on public.push_subscriptions
 drop policy if exists "push_reminders_own" on public.push_reminders;
 create policy "push_reminders_own" on public.push_reminders
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- Edge Function 使用 service_role 访问推送队列和在线状态表
+grant usage on schema public to service_role;
+grant select, insert, update, delete on all tables in schema public to service_role;
+grant usage, select on all sequences in schema public to service_role;
