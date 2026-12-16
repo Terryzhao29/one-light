@@ -190,6 +190,8 @@
     lastActiveAt: Date.now(),
     idleWarned: false,
     swReg: null,
+    pipWin: null,
+    pipTimer: 0,
     shareUrl: null,
     shareFilename: ""
   };
@@ -1525,6 +1527,8 @@
     if (shareBtn) shareBtn.hidden = !done;
     $("#main-stage").classList.toggle("done-mode", done);
     renderNotifyBanner();
+    updatePipButton();
+    refreshMiniWidget();
 
     if (done) renderDone();
   }
@@ -2738,6 +2742,152 @@
     if (box) box.hidden = true;
   }
 
+  /* ================= 桌面悬浮小窗（Document Picture-in-Picture） ================= */
+
+  const MINI_HTML = `
+    <div class="mini" id="mini-root" data-state="idle">
+      <div class="mini-head">
+        <p class="mini-label">一盏灯 · 今日已工作</p>
+        <button class="mini-back" id="mini-back" type="button">回到网页</button>
+      </div>
+      <p class="mini-time" id="mini-time">00:00:00</p>
+      <p class="mini-status"><span class="mini-dot"></span><span id="mini-status-text">尚未开始</span></p>
+      <div class="mini-actions">
+        <button class="mini-btn" id="mini-primary" type="button">开始工作</button>
+        <button class="mini-btn ghost" id="mini-end" type="button">下班</button>
+      </div>
+    </div>`;
+
+  function updatePipButton() {
+    const btn = $("#pip-btn");
+    if (!btn) return;
+    const p = state.profile;
+    const show = !!p && state.screen === "main" && !!p.schedule && p.today.status !== "done" && !params.has("demo");
+    btn.hidden = !show;
+    const open = !!(state.pipWin && !state.pipWin.closed);
+    btn.textContent = open ? "关闭悬浮小窗" : "在桌面显示悬浮小窗";
+    btn.setAttribute("aria-pressed", open ? "true" : "false");
+  }
+
+  function miniPrimaryAction() {
+    const p = state.profile;
+    if (!p) return;
+    const st = p.today.status;
+    if (st === "idle" || st === "paused") startWork();
+    else if (st === "lunch") endLunch();
+    else if (st === "working") goLunch();
+    else if (st === "done") resumeWork();
+  }
+
+  function refreshMiniWidget() {
+    const pipWin = state.pipWin;
+    if (!pipWin || pipWin.closed) return;
+    const p = state.profile;
+    if (!p) return;
+    let doc;
+    try { doc = pipWin.document; } catch { return; }
+    const root = doc.getElementById("mini-root");
+    if (!root) return;
+    const t = p.today;
+    const now = nowDate();
+
+    doc.documentElement.dataset.theme = document.documentElement.dataset.theme || "day";
+
+    const timeEl = doc.getElementById("mini-time");
+    if (timeEl) timeEl.textContent = fmtDuration(elapsedMs(p, now));
+
+    root.dataset.state = t.status;
+    const labels = { idle: "尚未开始", working: "工作中", lunch: "午休中", paused: "已自动暂停", done: "已下班" };
+    let label = labels[t.status] || "";
+    if (t.status === "paused") {
+      label = t.pausedAt ? `已自动暂停 · ${fmtHM(new Date(t.pausedAt))} 起` : "已自动暂停";
+    }
+    const statusText = doc.getElementById("mini-status-text");
+    if (statusText) statusText.textContent = label;
+
+    let primaryLabel = "";
+    let showPrimary = true;
+    let showEnd = t.status !== "done";
+    let ghost = false;
+    if (t.status === "idle") primaryLabel = "开始工作";
+    else if (t.status === "working") { primaryLabel = "午休"; ghost = true; }
+    else if (t.status === "lunch") primaryLabel = "结束午休";
+    else if (t.status === "paused") primaryLabel = "继续工作";
+    else if (t.status === "done") { primaryLabel = "继续工作"; showEnd = false; }
+    else showPrimary = false;
+
+    const primaryBtn = doc.getElementById("mini-primary");
+    if (primaryBtn) {
+      primaryBtn.hidden = !showPrimary;
+      primaryBtn.textContent = primaryLabel;
+      primaryBtn.className = "mini-btn" + (ghost ? " ghost" : "");
+    }
+    const endBtn = doc.getElementById("mini-end");
+    if (endBtn) endBtn.hidden = !showEnd;
+  }
+
+  function miniTick() {
+    if (state.screen === "main" && state.profile) {
+      // 小窗可见时由小窗的定时器驱动，避免主网页最小化后被浏览器降频
+      checkReminders(nowDate());
+      checkAutoPause();
+    }
+    refreshMiniWidget();
+  }
+
+  async function openMiniWindow() {
+    if (!("documentPictureInPicture" in window)) {
+      toast("悬浮小窗需要桌面版 Chrome 或 Edge 浏览器（116 及以上版本）。", { duration: 6000 });
+      return;
+    }
+    if (state.pipWin && !state.pipWin.closed) {
+      try { state.pipWin.close(); } catch {}
+      return;
+    }
+    try {
+      const pipWin = await window.documentPictureInPicture.requestWindow({ width: 264, height: 172 });
+      const doc = pipWin.document;
+      doc.documentElement.lang = "zh-CN";
+      doc.documentElement.dataset.theme = document.documentElement.dataset.theme || "day";
+      doc.title = "一盏灯";
+      [...document.querySelectorAll('link[rel="stylesheet"]')].forEach((node) => {
+        const link = doc.createElement("link");
+        link.rel = "stylesheet";
+        link.href = node.href;
+        doc.head.appendChild(link);
+      });
+      doc.body.className = "pip-body";
+      doc.body.innerHTML = MINI_HTML;
+
+      state.pipWin = pipWin;
+      const bind = (id, fn) => {
+        const el = doc.getElementById(id);
+        if (el) el.addEventListener("click", fn);
+      };
+      bind("mini-back", () => { try { window.focus(); } catch {} });
+      bind("mini-primary", miniPrimaryAction);
+      bind("mini-end", endWork);
+      // 点小窗也算「人在电脑前」
+      const markMiniActive = () => { state.lastActiveAt = Date.now(); state.idleWarned = false; };
+      ["pointerdown", "keydown"].forEach((ev) => {
+        doc.addEventListener(ev, markMiniActive, { passive: true });
+      });
+
+      pipWin.addEventListener("pagehide", () => {
+        if (state.pipTimer) { try { pipWin.clearInterval(state.pipTimer); } catch {} state.pipTimer = 0; }
+        if (state.pipWin === pipWin) state.pipWin = null;
+        updatePipButton();
+      });
+
+      state.pipTimer = pipWin.setInterval(miniTick, 1000);
+      updatePipButton();
+      refreshMiniWidget();
+    } catch (e) {
+      console.warn("打开悬浮小窗失败", e);
+      toast("没有打开悬浮小窗。请再点一次，或确认浏览器没有禁用画中画。", { duration: 5000 });
+    }
+  }
+
   /* ================= 在线人数（按作息曲线模拟） ================= */
 
   const ONLINE_ANCHORS = [
@@ -3110,6 +3260,7 @@
 
     $("#notify-enable-btn").addEventListener("click", enableDesktopNotify);
     $("#notify-dismiss-btn").addEventListener("click", dismissNotifyBanner);
+    $("#pip-btn").addEventListener("click", openMiniWindow);
 
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
