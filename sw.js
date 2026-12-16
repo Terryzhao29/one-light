@@ -1,7 +1,7 @@
 /* 一盏灯 · Service Worker
    策略：网络优先（保证拿到最新版本），断网时回退到缓存；
    另外负责接收 Web Push 离线提醒。 */
-const CACHE = "one-light-v2";
+const CACHE = "one-light-v3";
 const CORE = [
   "./",
   "./index.html",

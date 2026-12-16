@@ -1109,3 +1109,43 @@ html[data-still] *::after {
   outline: none;
 }
 .share-text:focus { border-color: var(--fg); }
+
+/* ---------- 桌面提醒开关条 ---------- */
+
+.notify-banner {
+  width: min(27rem, 100%);
+  margin-top: 26px;
+  padding: 14px 18px;
+  border: 1px solid var(--fg);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.notify-banner-text {
+  margin: 0;
+  font-size: .76rem;
+  line-height: 1.9;
+  letter-spacing: .06em;
+  color: var(--muted);
+}
+
+.notify-banner-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.notify-banner-actions [hidden] { display: none !important; }
+
+.btn.small {
+  padding: 9px 18px;
+  font-size: .68rem;
+  letter-spacing: .18em;
+  text-indent: .18em;
+}

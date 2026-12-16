@@ -188,6 +188,8 @@
     lateRetryCount: 0,
     inboxInitialized: false,
     lastActiveAt: Date.now(),
+    idleWarned: false,
+    swReg: null,
     shareUrl: null,
     shareFilename: ""
   };
@@ -754,29 +756,42 @@
     const nowMs = now.getTime();
     const endMs = shiftTime(s.end, t.date, s);
     const out = [];
-    const add = (kind, at, body) => {
-      if (at > nowMs + 5000 && at <= endMs + 60000 && out.length < 40) {
+    const add = (kind, at, body, title) => {
+      if (at > nowMs + 5000 && out.length < 60) {
         out.push({
           user_id: state.userId,
           kind,
           remind_at: new Date(at).toISOString(),
-          title: "一盏灯",
+          title: title || "一盏灯",
           body
         });
       }
     };
     if (t.status === "working") {
-      if (!t.lunchReminded) add("lunch", shiftTime(s.lunchStart, t.date, s), "午休时间到了。去吃饭吧，工作先放一边。");
+      if (!t.lunchReminded) {
+        add("lunch", shiftTime(s.lunchStart, t.date, s), "午休时间到了。去吃饭吧，工作先放一边。", "一盏灯 · 午休提醒");
+      }
       const every = Math.max(15, Number(s.breakEvery) || 120) * 60000;
       let at = (t.lastBreakAt || t.startedAt || nowMs) + every;
-      for (let i = 0; i < 40 && at < endMs; i++) {
-        add("break", at, `坐了 ${Math.round(every / 60000)} 分钟了。起来走两步，喝口水。`);
+      for (let i = 0; i < 24 && at < endMs; i++) {
+        add("break", at, `已经工作了 ${Math.round(every / 60000)} 分钟左右，起来走两步、喝口水吧。`, "一盏灯 · 休息提醒");
         at += every;
       }
-      add("end", endMs, "下班时间到了。今天可以先到这里。");
     } else if (t.status === "lunch") {
-      add("lunch-end", shiftTime(s.lunchEnd, t.date, s), "午休快结束了，准备回来吧。");
-      add("end", endMs, "下班时间到了。今天可以先到这里。");
+      add("lunch-end", shiftTime(s.lunchEnd, t.date, s), "午休快结束了，准备回来吧。", "一盏灯 · 午休提醒");
+    }
+
+    // 下班提醒：到点一次，之后每 10 分钟一次，最多 2 小时（暂停中也会提醒）
+    const active = t.status === "working" || t.status === "lunch" || t.status === "paused";
+    const hasStarted = !!(t.startedAt || t.lunchStartedAt || (t.workedMs || 0) > 0 || (t.lunchMs || 0) > 0);
+    if (active && hasStarted) {
+      for (let i = 0; i * 10 * 60000 <= 2 * 3600 * 1000; i++) {
+        const at = endMs + i * 10 * 60000;
+        const msg = i === 0
+          ? "下班时间到了。记得打开一盏灯点「下班」结束今天的计时。"
+          : `已经下班时间 ${i * 10} 分钟了，记得点「下班」结束今天的计时。`;
+        add("end", at, msg, "一盏灯 · 下班提醒");
+      }
     }
     return out;
   }
@@ -893,6 +908,8 @@
       lunchMs: 0,
       lastBreakAt: null,
       lunchReminded: false,
+      pausedAt: null,
+      endRemindAt: null,
       endedAt: null,
       candyClaimed: false,
       candyGiven: false,
@@ -1299,7 +1316,7 @@
     showScreen("setup");
   }
 
-  function saveSetup(e) {
+  async function saveSetup(e) {
     e.preventDefault();
     const p = state.profile;
     if (!p) return;
@@ -1326,7 +1343,7 @@
     const hadNotify = !!(p.schedule && p.schedule.notify);
     if (wantNotify && "Notification" in window && Notification.permission === "default") {
       // 必须在用户点击保存的手势里申请权限
-      try { Notification.requestPermission(); } catch {}
+      try { await Notification.requestPermission(); } catch {}
     }
 
     p.schedule = {
@@ -1507,6 +1524,7 @@
     const shareBtn = $("#share-btn");
     if (shareBtn) shareBtn.hidden = !done;
     $("#main-stage").classList.toggle("done-mode", done);
+    renderNotifyBanner();
 
     if (done) renderDone();
   }
@@ -1517,7 +1535,9 @@
     const t = p.today;
     $("#timer").textContent = fmtDuration(elapsedMs(p, nowDate()));
     const labels = { idle: "尚未开始", working: "工作中", lunch: "午休中", paused: "已自动暂停", done: "已下班" };
-    $("#status-text").textContent = labels[t.status] || "";
+    let label = labels[t.status] || "";
+    if (t.status === "paused" && t.pausedAt) label = `已自动暂停 · ${fmtHM(new Date(t.pausedAt))}`;
+    $("#status-text").textContent = label;
     $("#status-dot").dataset.state = t.status;
   }
 
@@ -1571,7 +1591,9 @@
     t.status = "working";
     t.startedAt = Date.now();
     t.lastBreakAt = Date.now();
+    t.pausedAt = null;
     state.lastActiveAt = Date.now();
+    state.idleWarned = false;
     persist();
     cloudStatusChanged();
     syncPushReminders();
@@ -1608,6 +1630,7 @@
     t.startedAt = now;
     t.lastBreakAt = now;
     state.lastActiveAt = Date.now();
+    state.idleWarned = false;
     t.lunchReminded = true;
     persist();
     cloudStatusChanged();
@@ -1631,6 +1654,7 @@
 
     t.status = "done";
     t.endedAt = now;
+    t.pausedAt = null;
     // 云端模式：真实的最晚下班者要等服务器返回，先不要写一个模拟的人进去
     t.latePerson = state.cloud ? null : lateInfo(t.date, now);
     t.lateError = false;
@@ -1656,8 +1680,10 @@
     t.status = "working";
     t.startedAt = Date.now();
     t.endedAt = null;
+    t.pausedAt = null;
     t.lastBreakAt = Date.now();
     state.lastActiveAt = Date.now();
+    state.idleWarned = false;
     t.lunchReminded = true;
     persist();
     cloudStatusChanged();
@@ -1668,6 +1694,7 @@
   // ---------- 防挂机：长时间无操作自动暂停 ----------
 
   const AUTO_PAUSE_MS = 30 * 60 * 1000;
+  const AUTO_PAUSE_WARN_MS = 25 * 60 * 1000;
 
   function checkAutoPause() {
     const p = state.profile;
@@ -1675,8 +1702,21 @@
     if (p.schedule.autoPause === false) return;
     const t = p.today;
     if (t.status !== "working") return;
-    if (Date.now() - state.lastActiveAt < AUTO_PAUSE_MS) return;
-    autoPauseWork();
+    const idle = Date.now() - state.lastActiveAt;
+    if (idle < AUTO_PAUSE_WARN_MS) {
+      state.idleWarned = false;
+      return;
+    }
+    if (idle >= AUTO_PAUSE_MS) {
+      autoPauseWork();
+      return;
+    }
+    if (!state.idleWarned) {
+      state.idleWarned = true;
+      notify("已经 25 分钟没有操作了，5 分钟后将自动暂停计时。", {
+        title: "一盏灯 · 离线提醒", tag: "one-light-idle-warn", sound: true, duration: 8000
+      });
+    }
   }
 
   function autoPauseWork() {
@@ -1688,11 +1728,14 @@
       t.startedAt = null;
     }
     t.status = "paused";
+    t.pausedAt = now;
     persist();
     cloudStatusChanged();
     syncPushReminders();
     renderMain();
-    notify("半小时没有看到你的操作，计时自动暂停了。回来点「继续工作」接着计。", { duration: 9000 });
+    notify("已经 30 分钟没有操作电脑，计时已自动暂停（已断线）。回到电脑前点「继续工作」接着计。", {
+      title: "一盏灯 · 已自动暂停", tag: "one-light-auto-pause", sound: true, duration: 9000
+    });
   }
 
   /* ---------- 下班总结 / 糖 / 留言 ---------- */
@@ -2124,45 +2167,55 @@
 
   /* ================= 提醒 ================= */
 
-  function endRemindedKey() {
-    const p = state.profile;
-    return p ? `one-light:endReminded:${p.email}:${p.today.date}` : "";
-  }
+  const END_REPEAT_MS = 10 * 60 * 1000;
+  const END_REMIND_SPAN_MS = 2 * 3600 * 1000;
 
   function checkReminders(now) {
     const p = state.profile;
     if (!p || !p.schedule) return;
     const t = p.today;
-    if (t.status !== "working") return;
+    const active = t.status === "working" || t.status === "lunch" || t.status === "paused";
+    if (!active) return;
     const nowMs = now.getTime();
 
-    const lunchStart = shiftTime(p.schedule.lunchStart, t.date, p.schedule);
-    const lunchEnd = shiftTime(p.schedule.lunchEnd, t.date, p.schedule);
-    if (!t.lunchReminded && nowMs >= lunchStart && nowMs < lunchEnd) {
-      t.lunchReminded = true;
-      persist();
-      notify("午休时间到了。去吃饭吧，工作先放一边。", { sound: true, duration: 7000 });
+    if (t.status === "working") {
+      const lunchStart = shiftTime(p.schedule.lunchStart, t.date, p.schedule);
+      const lunchEnd = shiftTime(p.schedule.lunchEnd, t.date, p.schedule);
+      if (!t.lunchReminded && nowMs >= lunchStart && nowMs < lunchEnd) {
+        t.lunchReminded = true;
+        persist();
+        notify("午休时间到了。去吃饭吧，工作先放一边。", {
+          title: "一盏灯 · 午休提醒", tag: "one-light-lunch", sound: true, duration: 7000
+        });
+      }
+
+      const every = Math.max(15, Number(p.schedule.breakEvery) || 120) * 60000;
+      const last = t.lastBreakAt || t.startedAt || nowMs;
+      if (nowMs - last >= every) {
+        t.lastBreakAt = nowMs;
+        persist();
+        const worked = humanDuration(elapsedMs(p, now));
+        notify(`已经工作 ${worked} 了。起来走两步，喝口水吧。`, {
+          title: "一盏灯 · 休息提醒", tag: "one-light-break", sound: true, duration: 7000
+        });
+      }
     }
 
-    const every = Math.max(15, Number(p.schedule.breakEvery) || 120) * 60000;
-    const last = t.lastBreakAt || t.startedAt || nowMs;
-    if (nowMs - last >= every) {
-      t.lastBreakAt = nowMs;
-      persist();
-      notify(`坐了 ${Math.round(every / 60000)} 分钟了。起来走两步，喝口水。`, { sound: true, duration: 7000 });
-    }
-
-    // 到了设定的下班时间提醒一次（只针对在下班时间之前就已经开始工作的情况）
+    // 下班提醒：到点提醒一次，之后每 10 分钟再提醒，最多持续 2 小时；暂停中也会提醒
     const endMs = shiftTime(p.schedule.end, t.date, p.schedule);
-    if (nowMs >= endMs) {
-      let fired = false;
-      const key = endRemindedKey();
-      try { fired = localStorage.getItem(key) === "1"; } catch { fired = true; }
-      if (!fired) {
-        try { localStorage.setItem(key, "1"); } catch {}
-        if (t.startedAt && t.startedAt < endMs) {
-          notify("下班时间到了。今天可以先到这里。", { sound: true, duration: 8000 });
-        }
+    const hasStarted = !!(t.startedAt || t.lunchStartedAt || (t.workedMs || 0) > 0 || (t.lunchMs || 0) > 0);
+    if (hasStarted && nowMs >= endMs && nowMs - endMs <= END_REMIND_SPAN_MS) {
+      const lastAt = Number(t.endRemindAt) || 0;
+      if (!lastAt || nowMs - lastAt >= END_REPEAT_MS) {
+        t.endRemindAt = nowMs;
+        persist();
+        const lateMin = Math.floor((nowMs - endMs) / 60000);
+        const msg = lateMin < 1
+          ? "下班时间到了。记得点「下班」结束今天的计时。"
+          : `已经下班时间 ${lateMin} 分钟了，记得点「下班」结束今天的计时。`;
+        notify(msg, {
+          title: "一盏灯 · 下班提醒", tag: "one-light-end", sound: true, duration: 8000
+        });
       }
     }
   }
@@ -2557,18 +2610,132 @@
     if (opts.sound) chime();
   }
 
+  function legacyNotify(title, body) {
+    try {
+      const n = new Notification(title, { body, icon: "./icon-192.png", tag: "one-light-reminder" });
+      n.onclick = () => { try { window.focus(); n.close(); } catch {} };
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function showSystemNotification(title, body, opts = {}) {
+    if (!("Notification" in window) || Notification.permission !== "granted") return false;
+    const options = {
+      body,
+      icon: "./icon-192.png",
+      badge: "./icon-192.png",
+      tag: opts.tag || "one-light-reminder",
+      renotify: true,
+      data: { url: "./" }
+    };
+    const reg = state.swReg;
+    if (reg && reg.showNotification) {
+      try {
+        reg.showNotification(title, options).catch(() => legacyNotify(title, body));
+        return true;
+      } catch {}
+    }
+    return legacyNotify(title, body);
+  }
+
+  const BASE_TITLE = "一盏灯 · 给还在屏幕前的你";
+
+  function flashTitle(text) {
+    try { document.title = `● ${text} · 一盏灯`; } catch {}
+  }
+
+  function resetTitle() {
+    try { if (document.title !== BASE_TITLE) document.title = BASE_TITLE; } catch {}
+  }
+
   function notify(message, opts = {}) {
     const p = state.profile;
     const want = !!(p && p.schedule && p.schedule.notify);
-    if (want && "Notification" in window && Notification.permission === "granted" && document.hidden) {
-      try {
-        const n = new Notification("一盏灯", { body: message, icon: "./icon-192.png", tag: "one-light-reminder" });
-        n.onclick = () => { try { window.focus(); n.close(); } catch {} };
-        if (opts.sound) chime();
-        return;
-      } catch {}
+    const title = opts.title || "一盏灯";
+    const away = document.hidden || !document.hasFocus();
+    if (want && away && showSystemNotification(title, message, { tag: opts.tag })) {
+      if (opts.sound) chime();
+      flashTitle(title.replace(/^一盏灯\s*·\s*/, "") || "提醒");
+      // 页面上也留一条，切回来时看得到
+      toast(message, { duration: Math.max(opts.duration || 5500, 9000) });
+      return;
     }
     toast(message, opts);
+  }
+
+  /* ================= 桌面提醒开关 ================= */
+
+  const NOTIFY_DISMISS_KEY = "one-light:notifyBannerDismissed";
+
+  function notifyBannerDismissed() {
+    try { return localStorage.getItem(NOTIFY_DISMISS_KEY) === dayKey(nowDate()); } catch { return false; }
+  }
+
+  function renderNotifyBanner() {
+    const box = $("#notify-banner");
+    if (!box) return;
+    const p = state.profile;
+    const textEl = $("#notify-banner-text");
+    const enableBtn = $("#notify-enable-btn");
+    const dismissBtn = $("#notify-dismiss-btn");
+    const show = (text, canEnable) => {
+      textEl.textContent = text;
+      enableBtn.hidden = !canEnable;
+      dismissBtn.hidden = false;
+      box.hidden = false;
+    };
+
+    if (!p || !p.schedule || p.today.status === "done" || state.screen !== "main" || params.has("demo") || !("Notification" in window)) {
+      box.hidden = true;
+      return;
+    }
+    const perm = Notification.permission;
+    const enabled = perm === "granted" && !!p.schedule.notify;
+    if (enabled || notifyBannerDismissed()) {
+      box.hidden = true;
+      return;
+    }
+    if (perm === "denied") {
+      show("浏览器已禁止通知。点地址栏左侧的锁 / 站点设置，把「通知」改为「允许」，然后刷新这个页面。", false);
+      return;
+    }
+    show("开启桌面提醒：到点休息、30 分钟无操作自动暂停、下班时间，都会在电脑上弹出通知（浏览器在后台或网页关着也能收到）。", true);
+  }
+
+  async function enableDesktopNotify() {
+    const p = state.profile;
+    if (!p) return;
+    if (!("Notification" in window)) {
+      toast("这个浏览器不支持桌面通知，可以换成 Chrome / Edge / Firefox 打开。", { duration: 6000 });
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === "default") {
+      try { perm = await Notification.requestPermission(); } catch {}
+    }
+    if (perm !== "granted") {
+      renderNotifyBanner();
+      toast(perm === "denied"
+        ? "通知被浏览器禁止了：点地址栏左侧的锁 / 站点设置，把「通知」改为「允许」，再刷新页面。"
+        : "没有拿到通知权限。可以再点一次「开启桌面提醒」，或者去浏览器设置里允许本站通知。", { duration: 7000 });
+      return;
+    }
+    p.schedule = p.schedule || defaultSchedule();
+    p.schedule.notify = true;
+    persist();
+    if (state.cloud) ensurePushSubscription().then(() => syncPushReminders());
+    else syncPushReminders();
+    renderNotifyBanner();
+    showSystemNotification("一盏灯 · 桌面提醒已开启", "到点休息、长时间无操作、下班时，我会在这里提醒你。", { tag: "one-light-test" });
+    toast("桌面提醒已开启。到点休息、自动暂停和下班，都会弹在电脑上。", { duration: 6000 });
+  }
+
+  function dismissNotifyBanner() {
+    try { localStorage.setItem(NOTIFY_DISMISS_KEY, dayKey(nowDate())); } catch {}
+    const box = $("#notify-banner");
+    if (box) box.hidden = true;
   }
 
   /* ================= 在线人数（按作息曲线模拟） ================= */
@@ -2936,9 +3103,23 @@
     document.addEventListener("click", unlockAudio, { once: true });
 
     // 记录用户最近一次操作时间，用于「长时间无操作自动暂停」
-    const markActive = () => { state.lastActiveAt = Date.now(); };
+    const markActive = () => { state.lastActiveAt = Date.now(); state.idleWarned = false; };
     ["pointerdown", "pointermove", "keydown", "touchstart", "scroll", "wheel"].forEach((ev) => {
       document.addEventListener(ev, markActive, { passive: true });
+    });
+
+    $("#notify-enable-btn").addEventListener("click", enableDesktopNotify);
+    $("#notify-dismiss-btn").addEventListener("click", dismissNotifyBanner);
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        resetTitle();
+        renderNotifyBanner();
+      }
+    });
+    window.addEventListener("focus", () => {
+      resetTitle();
+      renderNotifyBanner();
     });
   }
 
@@ -3002,9 +3183,11 @@
       setInterval(() => renderOnline(nowDate()), 4500);
     }
 
-    // 注册 Service Worker（PWA：可安装、离线时兜底）
+    // 注册 Service Worker（PWA：可安装、离线时兜底、桌面通知点击回到页面）
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
-      navigator.serviceWorker.register("./sw.js").catch((e) => console.warn("Service Worker 注册失败", e));
+      navigator.serviceWorker.register("./sw.js")
+        .then((reg) => { state.swReg = reg; })
+        .catch((e) => console.warn("Service Worker 注册失败", e));
     }
   }
 
